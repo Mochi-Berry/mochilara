@@ -1,0 +1,14 @@
+# build artifacts (CMake) — the DLL is committed, the intermediates are not
+mochi_modules/mochilara/build/
+
+# runtime noise
+*.log
+*.prev
+qr.png
+qr.txt
+
+# scratch probes
+.probe-*.js
+.bisect*.js
+.dbprobe*.js
+.smoke*.js

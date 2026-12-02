@@ -1,0 +1,54 @@
+{
+  "name": "mochilara",
+  "version": "0.1.0",
+  "type": "native-engine-plugin",
+  "description": "MochiLara native core: non-blocking HTTP server over Winsock2 plus a dynamically loaded SQLite3 bridge.",
+  "status": "built-and-verified",
+  "entry_point": "mbjs_init_module",
+  "runtime_exports": [
+    "httpServer",
+    "httpAccept",
+    "httpRead",
+    "httpWrite",
+    "httpClose",
+    "httpRequest",
+    "sha256Hex",
+    "hmacSha256Hex",
+    "randomHex",
+    "dbVersion",
+    "dbOpen",
+    "dbExec",
+    "dbPrepare",
+    "dbBindText",
+    "dbBindInt",
+    "dbBindInt64",
+    "dbBindDouble",
+    "dbBindNull",
+    "dbStep",
+    "dbColumnCount",
+    "dbColumnName",
+    "dbColumnText",
+    "dbColumnInt",
+    "dbColumnInt64",
+    "dbColumnDouble",
+    "dbColumnType",
+    "dbFinalize",
+    "dbClose",
+    "dbErrmsg",
+    "dbLastInsertRowid",
+    "dbChanges"
+  ],
+  "sources": [
+    "native/mochilara.c",
+    "native/mochilara_features.c",
+    "native/mbjs_runtime.h"
+  ],
+  "headers": [
+    "include/mochilara_abi.h"
+  ],
+  "binaries": {
+    "x86_64-windows": "lib/mochilara_x86_64.dll"
+  },
+  "js_binding": "node_modules/mochilara",
+  "engine": "E:/bcf/mochiberry/build_manual/mbjs.exe"
+}

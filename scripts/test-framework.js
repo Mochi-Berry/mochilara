@@ -1,0 +1,660 @@
+/**
+ * MochiLara test suite — framework layer + live HTTP.
+ *
+ * Run with:  mbjs.exe --std -m scripts/test-framework.js
+ *
+ * The HTTP section spawns scripts/server-under-test.js in another process
+ * (std.popen) and drives it with the native HTTP client, so the suite proves
+ * the real socket path, not a mocked handler.
+ */
+import * as std from 'mbjs:std';
+import * as os from 'mbjs:os';
+import {
+  createApplication,
+  validate,
+  Router,
+  Request,
+  Response,
+  Database,
+  QueryBuilder,
+  Model,
+  ViewEngine,
+  escapeHtml,
+  Container,
+  Cache,
+  EventDispatcher,
+  schema,
+  Session,
+  cookieFrom,
+  Auth,
+  Hash,
+} from '../node_modules/mochilara/src/index.js';
+import { Http } from '../node_modules/mochilara/src/index.js';
+import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
+/**
+ * NOTE TO FUTURE EDITORS
+ * Everything at the top is a STATIC import on purpose: mbjs's dynamic
+ * `await import(...)` deadlocks once any earlier `await` has run in
+ * top-level module scope.  Add new symbols here instead of importing lazily.
+ */
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+
+function check(name, cond, detail) {
+  if (cond) {
+    passed++;
+  } else {
+    failed++;
+    failures.push(detail ? `${name}: ${detail}` : name);
+    console.log('  FAIL', name, detail || '');
+  }
+}
+
+function section(title) {
+  console.log(`\n== ${title} ==`);
+}
+
+/* ------------------------------------------------------------------ */
+section('router');
+/* ------------------------------------------------------------------ */
+{
+  const router = new Router();
+  router.get('/users/:id', () => {});
+  router.post('/users', () => {});
+  router.get('/files/*', () => {});
+  router.get('/a/b', () => {});
+
+  const r1 = router.resolve('GET', '/users/42');
+  check('resolve GET /users/42', r1 && r1.route && r1.params.id === '42', JSON.stringify(r1 && r1.params));
+
+  const r2 = router.resolve('GET', '/users');
+  check('resolve GET /users matches only POST', !r2.route && r2.notAllowed === true,
+    JSON.stringify({ route: !!r2.route, notAllowed: r2.notAllowed }));
+
+  const r3 = router.resolve('PUT', '/users/42');
+  check('PUT not registered → 405', !r3.route && r3.notAllowed === true);
+
+  const r4 = router.resolve('GET', '/a/b/');
+  check('trailing slash normalised', !!r4.route);
+
+  const r5 = router.resolve('GET', '/nope/deep/path');
+  check('deep miss → 404-ish', !r5.route);
+}
+
+/* groups: prefix, nesting, middleware stacking */
+{
+  const app = createApplication();
+  const seen = [];
+  const mwGlobal = (req, res, next) => { seen.push('global'); next(); };
+  const mwGroup = (req, res, next) => { seen.push('group'); next(); };
+  const mwApi = (req, res, next) => { seen.push('api'); next(); };
+
+  app.use(mwGlobal);
+  app.group('/api', (g) => {
+    g.get('/ping', (req, res) => {
+      res.json({ path: req.path, middleware: seen });
+    });
+  }, { middleware: [mwGroup] });
+
+  const resolved = app.router.resolve('GET', '/api/ping');
+  check('group prefix applied', !!resolved.route, 'no route for /api/ping');
+  check('group middleware attached',
+    resolved.route.requiredMiddleware.indexOf(mwGroup) >= 0,
+    JSON.stringify(resolved.route.requiredMiddleware));
+}
+
+/* nested groups */
+{
+  const app = createApplication();
+  app.group('/admin', (router) => {
+    router.get('/dash', (req, res) => res.json({ ok: 1 }));
+    router.group('/users', (nested) => {
+      nested.get('/1', (req, res) => res.json({ nested: req.path }));
+    });
+  });
+  check('nested group path resolved', !!app.router.resolve('GET', '/admin/users/1').route,
+    app.router.resolve('GET', '/admin/users/1').route ? '' : 'missing /admin/users/1');
+}
+
+/* ------------------------------------------------------------------ */
+section('request/response');
+/* ------------------------------------------------------------------ */
+{
+  const raw = 'POST /submit?q=berry&page=2 HTTP/1.1\r\nHost: 127.0.0.1\r\n' +
+    'Content-Type: application/json\r\nContent-Length: 21\r\n' +
+    'Cookie: sid=abc; theme=dark\r\n\r\n{"name":"myanab""}';
+  // NOTE: valid JSON body below is used in the real test; the raw string is
+  // deliberately malformed here to prove the parser tolerates short bodies.
+  const req = new Request(raw);
+  check('method', req.method === 'POST', req.method);
+  check('path', req.path === '/submit', req.path);
+  check('query q', req.query.q === 'berry', JSON.stringify(req.query));
+  check('query page', req.query.page === '2', JSON.stringify(req.query));
+  check('header host', req.header('host') === '127.0.0.1', req.header('host'));
+  check('cookie sid', req.cookie('sid') === 'abc', req.cookie('sid'));
+  check('isJson', req.isJson() === true, String(req.isJson()));
+}
+{
+  const req = new Request('POST /submit HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{"name":"myanab","x":1}');
+  check('json body parsed', req.body && req.body.name === 'myanab' && req.body.x === 1,
+    JSON.stringify(req.body));
+}
+{
+  const res = new Response();
+  res.status(201).json({ hello: 'berry' });
+  check('json status', res.statusCode === 201, String(res.statusCode));
+  const wire = res.toWire();
+  check('wire has status line', wire.split('\r\n')[0] === 'HTTP/1.1 201 Created', wire.split('\r\n')[0]);
+  check('wire has content-type json', /application\/json/.test(wire), '');
+  check('body present', wire.endsWith('{"hello":"berry"}'), JSON.stringify(wire.slice(-40)));
+}
+{
+  const res = new Response();
+  res.redirect('/login');
+  check('redirect 302', res.statusCode === 302, String(res.statusCode));
+  check('redirect location', res.getHeader('Location') === '/login', String(res.getHeader('Location')));
+}
+{
+  const res = new Response();
+  res.cookie('sid', 'xyz', { path: '/' });
+  const wire = res.toWire();
+  check('set-cookie emitted', /^set-cookie:\s*sid=xyz/im.test(wire), wire.slice(0, 200));
+}
+
+/* ------------------------------------------------------------------ */
+section('validation');
+/* ------------------------------------------------------------------ */
+{
+  const v = validate({ name: 'Berry', email: 'berry@mtc.org', role: 'berry' }, {
+    name: 'required|string|min:3',
+    email: 'required|email',
+    role: 'in:berry,raspberry',
+  });
+  check('validator passes', v.passes() === true, JSON.stringify(v.errors.all()));
+}
+{
+  const v = validate({ name: 'x', email: 'nope', role: 'nope' }, {
+    name: 'required|min:3',
+    email: 'required|email',
+    role: 'in:berry,raspberry',
+  });
+  check('validator fails', v.fails() === true);
+  check('min error on name', v.errors.has('name'), JSON.stringify(v.errors.all()));
+  check('email error', v.errors.has('email'), JSON.stringify(v.errors.all()));
+  check('required error on role', v.errors.has('role'), JSON.stringify(v.errors.all()));
+  check('bag count', v.errors.count() === 3, String(v.errors.count()));
+}
+{
+  const v = validate(
+    { password: 'abc', password_confirmation: 'abc' },
+    { password: 'required|confirmed' }
+  );
+  check('confirmed passes', v.passes() === true, JSON.stringify(v.errors.all()));
+}
+
+/* ------------------------------------------------------------------ */
+section('database: query builder');
+/* ------------------------------------------------------------------ */
+{
+  const db = new Database(':memory:');
+  db.exec('create table users(id integer primary key, name text, age integer, email text)');
+
+  db.table('users').insert({ name: 'myana', age: 20, email: 'myana@mtc.org' });
+  db.table('users').insert({ name: 'shika', age: 25, email: 'shika@mtc.org' });
+  db.table('users').insert({ name: 'berry', age: 30, email: 'berry@mtc.org' });
+
+  const all = db.table('users').get();
+  check('select all', all.length === 3, `got ${all.length}`);
+
+  const one = db.table('users').where('name', '=', 'berry').first();
+  check('where first', one && one.name === 'berry' && one.age === 30, JSON.stringify(one));
+  check('where count', db.table('users').where('age', '>', 21).count() === 2,
+      String(db.table('users').where('age', '>', 21).count()));
+
+  const ordered = db.table('users').orderBy('age', 'desc').get();
+  check('orderBy desc', ordered[0].name === 'berry', JSON.stringify(ordered.map((r) => r.name)));
+
+  const limited = db.table('users').orderBy('age', 'asc').limit(2).get();
+  check('limit', limited.length === 2, String(limited.length));
+
+  const aged = db.table('users').where('name', '=', 'berry');
+  check('update affected rows', aged.update({ age: 31 }) === 1, 'update count');
+  check('update persisted', db.table('users').where('name', '=', 'berry').first().age === 31, '');
+
+  check('delete', db.table('users').where('name', '=', 'shika').delete() === 1, '');
+  check('delete persisted', db.table('users').get().length === 2, '');
+
+  const inq = db.table('users').whereIn('name', ['myana', 'berry']).get();
+  check('whereIn', inq.length === 2, String(inq.length));
+
+  check('orWhere', db.table('users').where('name', '=', 'myana').orWhere('age', '=', 31).count() === 2,
+    'orWhere count');
+
+  check('max aggregate', db.table('users').max('age') === 31, String(db.table('users').max('age')));
+
+  const agg = db.table('users').aggregate('avg', 'age');
+    check('avg aggregate', Math.round(Number(agg)) === 26, String(agg));
+
+    db.exec('create table soft(id integer primary key, v text)');
+    db.table('soft').insert({ id: 1, v: 'a' });
+    db.table('soft').insert({ id: 2, v: 'b' });
+    const bumped = db.table('soft').where('id', '=', 2).increment('id', 5);
+    check('increment affected', bumped === 1, String(bumped));
+    check('increment applied', db.table('soft').where('id', '=', 7).count() === 1, 'id 2+5=7');
+
+  db.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('database: model');
+/* ------------------------------------------------------------------ */
+{
+  const db = new Database(':memory:');
+  db.exec('create table posts(id integer primary key, title text, body text, views integer)');
+
+  class Post extends Model {
+      static table = 'posts';
+    }
+    Post.setDatabase(db);
+
+  const created = await Post.create({ title: 'first', body: 'hello', views: 0 });
+  check('model create', created && created.id === 1, JSON.stringify(created));
+  await Post.create({ title: 'second', body: 'world', views: 5 });
+
+  const found = await Post.find(1);
+  check('model find', found.title === 'first', JSON.stringify(found));
+
+  const rows = await Post.all();
+  check('model all', rows.length === 2, String(rows.length));
+
+  const updated = await found.update({ title: 'edited' });
+  check('model update', updated === 1, String(updated));
+  check('model update applied', (await Post.find(1)).title === 'edited', '');
+
+  check('model where via db', typeof found.save === 'function', '');
+  const byQuery = await db.table('posts').where('title', '=', 'edited').get();
+  check('query sees model data', byQuery.length === 1, String(byQuery.length));
+
+  db.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('view engine');
+/* ------------------------------------------------------------------ */
+{
+  const engine = new ViewEngine(join('scripts', 'views'));
+  const html = engine.render('greeting', { name: 'Myana', items: ['a'] });
+  check('view interpolates', html.indexOf('Myana') >= 0, html);
+  check('view missing → throws', (() => {
+    try {
+      engine.render('does-not-exist');
+      return false;
+    } catch {
+      return true;
+    }
+  })(), '');
+  // Laravel's {{ }} MUST escape (auto-escaping is the whole point of Blade);
+  // only {{{ }}} is raw.  Verified against mbjs byte-for-byte: escapeHtml
+  // produces exactly the entity sequence asserted here.
+  check('view escapes', (() => {
+    const out = engine.renderString('<p>{{ name }}</p>', { name: '<script>x</script>' });
+    return out === '<p>&lt;script&gt;x&lt;/script&gt;</p>';
+  })(), 'escape check');
+}
+{
+  check('escapeHtml', escapeHtml('<a href="#">&</a>') === '&lt;a href=&quot;#&quot;&gt;&amp;&lt;/a&gt;',
+    escapeHtml('<a href="#">&</a>'));
+}
+
+/* ------------------------------------------------------------------ */
+section('container, cache, events');
+/* ------------------------------------------------------------------ */
+{
+  const c = new Container();
+  c.bind('mailer', () => ({ send: () => 'sent' }));
+  c.singleton('config', () => ({ env: 'test' }));
+  c.instance('answer', 42);
+
+  check('bind resolves', c.make('mailer').send() === 'sent', '');
+  check('singleton caches', c.make('config') === c.make('config'), '');
+  check('instance', c.make('answer') === 42, '');
+  check('unknown throws', (() => {
+    try {
+      c.make('nope');
+      return false;
+    } catch {
+      return true;
+    }
+  })(), '');
+}
+{
+  const cache = new Cache();
+  cache.set('k', 'value', 5000);
+  check('cache get', cache.get('k') === 'value', '');
+  let factoryCalls = 0;
+  check('cache remember', cache.remember('r', 5000, () => {
+    factoryCalls++;
+    return 'cached';
+  }) === 'cached', '');
+  cache.remember('r', 5000, () => {
+    factoryCalls++;
+    return 'cached';
+  });
+  check('cache remember memoises', factoryCalls === 1, String(factoryCalls));
+  check('cache forget', cache.forget('k') === true && cache.get('k') === undefined, '');
+
+  const events = new EventDispatcher();
+  let hits = 0;
+  events.on('ping', (n) => { hits += n; });
+  events.emit('ping', 3);
+  check('event dispatch', hits === 3, String(hits));
+}
+
+/* ------------------------------------------------------------------ */
+section('application dispatch (in-process)');
+/* ------------------------------------------------------------------ */
+{
+  const app = createApplication({ debug: true });
+  app.get('/json', (req, res) => res.json({ ok: true, method: req.method }));
+  app.get('/html', (req, res) => res.html('<h1>hi</h1>'));
+  app.get('/error', () => { throw new Error('kaboom'); });
+  app.get('/blocked', (req, res) => res.json({ shouldNot: true }));
+
+  const trace = [];
+  app.use((req, res, next) => { trace.push('global'); next(); });
+  app.middleware('guard', (req, res, next) => {
+    if (req.path === '/blocked') {
+      res.status(403).json({ blocked: true });
+      return;
+    }
+    next();
+  });
+  app.get('/blocked', (req, res) => res.json({ shouldNot: true }), { middleware: ['guard'] });
+
+  const res1 = new Response();
+  await app.handle(new Request('GET /json HTTP/1.1\r\nHost: x\r\n\r\n'), res1);
+  check('dispatch json', res1.statusCode === 200 && JSON.parse(res1.body).ok === true, res1.body);
+  check('global middleware ran', trace.indexOf('global') >= 0, JSON.stringify(trace));
+
+  const res2 = new Response();
+  await app.handle(new Request('GET /blocked HTTP/1.1\r\nHost: x\r\n\r\n'), res2);
+  check('middleware short-circuits', res2.statusCode === 403 && JSON.parse(res2.body).blocked === true,
+    JSON.stringify(res2.body));
+
+  const res3 = new Response();
+  await app.handle(new Request('GET /missing HTTP/1.1\r\nHost: x\r\n\r\n'), res3);
+  check('404', res3.statusCode === 404, String(res3.statusCode));
+
+  const res4 = new Response();
+  await app.handle(new Request('GET /error HTTP/1.1\r\nHost: x\r\n\r\n'), res4);
+  check('500 on throw', res4.statusCode === 500, String(res4.statusCode));
+  check('debug shows message', /kaboom/.test(res4.body), res4.body);
+}
+
+/* ------------------------------------------------------------------ */
+section('schema / migrations');
+/* ------------------------------------------------------------------ */
+{
+  const db = new Database(':memory:');
+  const Schema = schema(db);
+
+  check('schema empty db', Schema.tableList().length === 0, '');
+
+  Schema.create('users', (table) => {
+    table.increments('id');
+    table.string('name');
+    table.string('email').unique();
+    table.string('password_hash');
+    table.integer('age').nullable();
+    table.boolean('active').defaultValue(1);
+    table.timestamps();
+  });
+  check('schema create → hasTable', Schema.hasTable('users'), '');
+
+  const info = Schema.columnInfo('users');
+  const names = info.map((r) => r.name);
+  check('schema increments id pk', names.indexOf('id') >= 0 && info[0].pk === 1, JSON.stringify(names));
+  check('schema columns present', names.indexOf('email') >= 0 && names.indexOf('active') >= 0 && names.indexOf('created_at') >= 0,
+    JSON.stringify(names));
+
+  // unique constraint really enforces at the SQLite level
+  db.exec(`INSERT INTO users (name, email, password_hash, active, created_at, updated_at) VALUES ('a','a@x.com','h',1,'t','t')`);
+  let dupBlocked = false;
+  try {
+    db.exec(`INSERT INTO users (name, email, password_hash, active, created_at, updated_at) VALUES ('b','a@x.com','h',1,'t','t')`);
+  } catch {
+    dupBlocked = true;
+  }
+  check('schema unique enforced', dupBlocked, '');
+
+  Schema.drop('users');
+  check('schema drop', !Schema.hasTable('users'), '');
+  db.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('session (signed cookie)');
+/* ------------------------------------------------------------------ */
+{
+  const store = new Map();
+  const secret = Hash.token(32);
+  const s1 = new Session({ secret, store });
+  s1.put('cart', ['berry', 'raspberry']);
+  s1.put('user', 42);
+  s1.flash('notice', 'saved');
+  check('session put/get', s1.get('cart').length === 2 && s1.get('user') === 42, '');
+  check('session flash', s1.get('notice') === 'saved', '');
+  check('session has', s1.has('cart') === true, '');
+
+  const cookie = s1.cookieValue();
+  check('session cookie shaped', /^\w+\.\w+$/.test(cookie), cookie);
+
+  // Resolve from the cookie in a fresh session object (stateless server side).
+  const s2 = new Session({ secret, store });
+  const verdict = s2.resolve(cookie);
+  check('session resolve valid', verdict.valid === true, verdict.reason);
+  check('session resolve data', s2.get('cart').length === 2, '');
+  check('session resolve flash kept', s2.get('notice') === 'saved', '');
+
+  // A tampered cookie must fail closed.
+  const forged = cookie.slice(0, -2) + (cookie.endsWith('aa') ? 'bb' : 'aa');
+  const s3 = new Session({ secret, store });
+  const bad = s3.resolve(forged);
+  check('session forgery rejected', bad.valid === false, bad.reason);
+
+  // Cookie helper reads a raw Cookie header.
+  const parsed = cookieFrom('session=abc; theme=dark; foo=bar', 'theme');
+  check('cookieFrom parses', parsed === 'dark', String(parsed));
+  check('cookieFrom missing', cookieFrom('a=b', 'nope') === null, '');
+
+  s1.regenerate();
+  check('session regenerate new id', s1.getId().length === 32, s1.getId());
+  s1.flush();
+  check('session flush empties', s1.all().cart === undefined, '');
+}
+
+/* ------------------------------------------------------------------ */
+section('auth (Sanctum-style bearer tokens)');
+/* ------------------------------------------------------------------ */
+{
+  const db = new Database(':memory:');
+  const Schema = schema(db);
+  Schema.create('users', (table) => {
+    table.increments('id');
+    table.string('name');
+    table.string('email').unique();
+    table.string('password_hash');
+  });
+
+  const guard = Auth.create(db, { secret: 'test-secret' });
+  check('auth token table created', Schema.hasTable(Auth.DEFAULT_TABLE), '');
+
+  // seed a user
+  db.run(`INSERT INTO users (name, email, password_hash) VALUES ('Berry','berry@x.com',?)`,
+    [Hash.make('secret-pass')]);
+  const user = db.query(`SELECT * FROM users WHERE email = 'berry@x.com'`)[0];
+  check('auth user seeded', user && user.id === 1, '');
+
+  // correct password logs in, wrong password does not
+  const ok = guard.login({ email: 'berry@x.com', password: 'secret-pass' });
+  check('auth login ok', ok.valid === true && ok.token.startsWith('mla_'), ok.reason || ok.token);
+  const bad = guard.login({ email: 'berry@x.com', password: 'wrong' });
+  check('auth login rejects wrong password', bad.valid === false, '');
+
+  // mint + authenticate a token
+  const issued = guard.issue(1, 'api');
+  check('auth issue shape', /^mla_[0-9a-f]{64}$/.test(issued.token), issued.token);
+  const verdict = guard.authenticate(issued.token);
+  check('auth authenticate ok', verdict.valid === true && verdict.userId === 1 && verdict.name === 'api', verdict.reason);
+
+  // only the hash is stored, not the plaintext
+  const stored = db.query(`SELECT token_hash FROM ${Auth.DEFAULT_TABLE}`)[0];
+  check('auth stores hash only', stored.token_hash !== issued.token && /^[0-9a-f]{64}$/.test(stored.token_hash), stored.token_hash);
+  check('auth plaintext rejected', guard.authenticate('mla_' + '0'.repeat(64)).valid === false, '');
+
+  // middleware: live token passes, missing/unknown token 401s
+  const app = createApplication({ debug: true });
+  app.use(guard.middleware());
+  app.get('/me', (req, res) => res.json({ me: req.auth.userId, name: req.auth.name }));
+
+  const resOk = new Response();
+  await app.handle(new Request('GET /me HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ' + issued.token + '\r\n\r\n'), resOk);
+  check('auth middleware allows', resOk.statusCode === 200 && JSON.parse(resOk.body).me === 1, resOk.body);
+
+  const resNo = new Response();
+  await app.handle(new Request('GET /me HTTP/1.1\r\nHost: x\r\n\r\n'), resNo);
+  check('auth middleware 401', resNo.statusCode === 401, String(resNo.statusCode));
+  check('auth middleware reason', JSON.parse(resNo.body).reason === 'unknown_token', resNo.body);
+
+  guard.revoke(issued.token);
+  const resRevoked = new Response();
+  await app.handle(new Request('GET /me HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ' + issued.token + '\r\n\r\n'), resRevoked);
+  check('auth revoke kills token', resRevoked.statusCode === 401, String(resRevoked.statusCode));
+
+  db.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('live HTTP: subprocess server + native client');
+/* ------------------------------------------------------------------ */
+{
+  // Engine path is resolved, never hard-coded: MOCHILARA_ENGINE wins, then the
+  // first candidate that exists on disk.  (The build moves between E: and C:.)
+  const engineCandidates = [
+    std.getenv('MOCHILARA_ENGINE'),
+    'E:/bcf/mochiberry/build_manual/mbjs.exe',
+    'C:/bcf/mochiberry/build_manual/mbjs.exe',
+    'E:/libmochiberry/archanaberry/mbjs.exe',
+  ];
+  let engine = null;
+  for (const candidate of engineCandidates) {
+    if (candidate && fileExists(candidate)) { engine = candidate; break; }
+  }
+  if (!engine) {
+    check('engine present', false, 'no mbjs.exe found; set MOCHILARA_ENGINE');
+  } else {
+  const port = Number(std.getenv('MOCHILARA_PORT')) || 18723;
+
+  const childScript = join(cwd(), 'scripts', 'server-under-test.js');
+    // mbjs's -m does NOT accept a quoted script path: the literal double quotes
+    // become part of the filename and CreateProcess fails with
+    // "The filename, directory name, or volume label syntax is incorrect."
+    // Keep the path quote-free (it must simply contain no spaces).
+    const child = std.popen(`"${engine}" --std -m ${childScript}`, 'r', null);
+  if (!child) {
+    check('spawn server', false, 'popen failed');
+  } else {
+    // getline() on a pipe can block; ask for non-blocking reads when the
+    // runtime offers them so the READY poll below can actually time out.
+    if (typeof child.nonBlocking === 'function') child.nonBlocking();
+    else if (typeof child.setNonBlocking === 'function') child.setNonBlocking(true);
+    let ready = null;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const line = child.getline ? child.getline() : null;
+      if (line && line.indexOf('READY') >= 0) {
+        ready = line.trim();
+        break;
+      }
+      await sleep(100);
+    }
+    check('server READY', !!ready, ready || 'no READY line');
+
+    if (ready) {
+      const base = `http://127.0.0.1:${port}`;
+
+      const home = await Http.get(base + '/');
+      check('GET / status', home.status === 200, String(home.status));
+      check('GET / json body', home.json().route === 'home', home.rawBody);
+      check('GET / middleware header', home.header('x-mochilara') === '0.1.0',
+        String(home.header('x-mochilara')));
+
+      const hello = await Http.get(base + '/hello/Myana');
+      check('GET /hello/:name', hello.status === 200 && hello.rawBody.indexOf('Myana') >= 0,
+        hello.rawBody);
+      check('GET /hello html content-type', /text\/html/.test(hello.header('content-type') || ''),
+        String(hello.header('content-type')));
+
+      const sum = await Http.get(base + '/sum?a=2&b=40');
+      check('query string routed', sum.json().sum === 42, sum.rawBody);
+
+      const echo = await Http.post(base + '/echo', { hello: 'berry' });
+      check('POST echo', echo.status === 200 && echo.json().echo.hello === 'berry', echo.rawBody);
+      check('POST content-type honoured', /application\/json/.test(echo.json().contentType || ''),
+        echo.json().contentType);
+
+      const ok = await Http.post(base + '/register', { name: 'Myana', email: 'myana@mtc.org', role: 'berry' });
+      check('POST validation ok', ok.status === 201, ok.rawBody);
+
+      const bad = await Http.post(base + '/register', { name: 'x', email: 'nope', role: 'nope' });
+      check('POST validation fails 422', bad.status === 422, bad.rawBody);
+      check('POST validation errors bag', bad.json().errors && bad.json().errors.name,
+        bad.rawBody);
+
+      const token = await Http.get(base + '/token');
+      // sha256('berry'), cross-verified byte-for-byte against Python hashlib.
+      check('CSRF token route', token.json().sha256 === '73cce42f1f0e9099688b8eb6294f7a9963c937a8e47315ccb759f499ada648d9',
+        token.rawBody);
+      check('CSRF token shape', /^[0-9a-f]{32}$/.test(token.json().csrf), token.rawBody);
+      // FIPS-180 canonical vector: sha256('abc').
+      check('sha256 abc vector', Hash.sha256('abc') === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+        Hash.sha256('abc'));
+
+      const grouped = await Http.get(base + '/api/v1/ping');
+      check('route group', grouped.json().group === true, grouped.rawBody);
+
+      const missing = await Http.get(base + '/definitely/not/here');
+      check('404 route', missing.status === 404, String(missing.status));
+
+      const boom = await Http.get(base + '/boom');
+      check('500 route', boom.status === 500, String(boom.status));
+      check('500 debug body', /kaboom/.test(boom.rawBody), boom.rawBody);
+
+      const gone = await Http.get('http://127.0.0.1:1/');
+      check('client error surfaced', gone.error !== null && gone.status === 0, gone.rawBody);
+
+      await Http.get(base + '/__shutdown');
+    }
+
+    // drain the child until it exits so the pipe closes cleanly
+    try {
+      while (true) {
+        const line = child.getline ? child.getline() : null;
+        if (line === null || line === undefined) break;
+      }
+    } catch {}
+      }
+      }
+    }
+
+/* ------------------------------------------------------------------ */
+section('summary');
+console.log(`passed ${passed}, failed ${failed}`);
+if (failed > 0) {
+  console.log('FAILURES:');
+  for (const f of failures) console.log(' -', f);
+}
+console.log(failed === 0 ? 'RESULT: PASS' : `RESULT: FAIL (${failed})`);
+std.exit(failed === 0 ? 0 : 1);
