@@ -28,6 +28,20 @@ import {
   cookieFrom,
   Auth,
   Hash,
+  collect,
+  Arr,
+  Str,
+  str,
+  paginate,
+  RateLimiter,
+  CookieJar,
+  Log,
+  Queue,
+  MigrationRunner,
+  migrations,
+  Artisan,
+  parseArgv,
+  argsFromEnv,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -308,6 +322,24 @@ section('view engine');
     escapeHtml('<a href="#">&</a>'));
 }
 
+/* Blade directives compile and render through the same ViewEngine. */
+{
+  const b = new ViewEngine(join('scripts', 'views'));
+  check('blade if/elseif',
+    b.renderString('@if($x > 10)big@elseif($x > 5)mid@else small@endif', { x: 7 }) === 'mid', 'blade if');
+  check('blade foreach',
+    b.renderString('@foreach($items as $i => $it){{ $i }}:{{ $it }};@endforeach', { items: ['a', 'b'] }) === '0:a;1:b;', 'blade foreach');
+  check('blade forelse empty',
+    b.renderString('@forelse($items as $it){{ $it }}@empty none@endforelse', { items: [] }) === ' none', 'blade forelse');
+  check('blade section/yield',
+    b.renderString("@section('title', 'T1'){{ $body }}@yield('title')", { body: 'B' }) === 'BT1', 'blade section');
+  check('blade extends layout',
+    b.renderString(
+      "@extends('layout')@section('title','My Page')@section('content')Hello {{ $who }}@endsection",
+      { who: 'World', layout: 'layout' }) === '<html><head><title>My Page</title></head><body>Hello World</body></html>',
+    'blade extends');
+}
+
 /* ------------------------------------------------------------------ */
 section('container, cache, events');
 /* ------------------------------------------------------------------ */
@@ -534,6 +566,81 @@ section('auth (Sanctum-style bearer tokens)');
   check('auth revoke kills token', resRevoked.statusCode === 401, String(resRevoked.statusCode));
 
   db.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('laravel parity helpers');
+/* ------------------------------------------------------------------ */
+{
+  // Collection
+  const c = collect([1, 2, 3, 4]);
+  check('collect map', c.map((x) => x * 2).all().join(',') === '2,4,6,8', c.map((x) => x * 2).all().join(','));
+  check('collect filter', collect([1, 2, 3]).filter((x) => x > 1).all().join(',') === '2,3', '');
+  check('collect sum', c.sum() === 10, String(c.sum()));
+  check('collect count', c.count() === 4, String(c.count()));
+  check('collect first', c.first() === 1, String(c.first()));
+  check('collect pluck', collect([{ id: 1 }, { id: 2 }]).pluck('id').all().join(',') === '1,2', '');
+
+  // Arr
+  check('arr only', Arr.only({ a: 1, b: 2, c: 3 }, ['a', 'c']).b === undefined && Arr.only({ a: 1, b: 2, c: 3 }, ['a', 'c']).a === 1, '');
+  check('arr except', Arr.except({ a: 1, b: 2 }, ['b']).a === 1 && Arr.except({ a: 1, b: 2 }, ['b']).b === undefined, '');
+  check('arr flatten', Arr.flatten([1, [2, [3]]]).join(',') === '1,2,3', '');
+  check('arr get', Arr.get({ a: { b: 5 } }, 'a.b') === 5, String(Arr.get({ a: { b: 5 } }, 'a.b')));
+
+  // Str
+  check('str after', Str.after('foo.bar.baz', '.') === 'bar.baz', Str.after('foo.bar.baz', '.'));
+  check('str before', Str.before('foo.bar.baz', '.') === 'foo', Str.before('foo.bar.baz', '.'));
+  check('str contains', Str.contains('hello world', 'world') === true, '');
+  check('str title', Str.title('hello world') === 'Hello World', Str.title('hello world'));
+  check('str slug', Str.slug('Hello World!') === 'hello-world', Str.slug('Hello World!'));
+  check('str random len', Str.random(20).length === 20, String(Str.random(20).length));
+
+  // Paginator
+  const page = paginate([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 3, 2);
+  check('paginate items', page.data.join(',') === '4,5,6', page.data.join(','));
+  check('paginate total', page.total === 10, String(page.total));
+  check('paginate lastPage', page.last_page === 4, String(page.last_page));
+  check('paginate hasPrev', page.prev_page_url !== null && page.has_more_pages === true, String(page.prev_page_url));
+
+  // RateLimiter
+  const rl = new RateLimiter();
+  const rlHit = rl.hit('k1', 2, 60);
+  const rlHit2 = rl.hit('k1', 2, 60);
+  const rlHit3 = rl.hit('k1', 2, 60);
+  check('rate limit counts', rlHit === 1 && rlHit2 === 2 && rlHit3 === 3, rlHit + ',' + rlHit2 + ',' + rlHit3);
+  check('rate limit blocked', rl.tooManyAttempts('k1') === true, String(rl.tooManyAttempts('k1')));
+
+  // CookieJar
+  const jar = new CookieJar();
+  jar.signed('session', 'abc', { httpOnly: true, maxAge: 3600 });
+  const rawCookies = jar.toHeader();
+  check('cookie header set', rawCookies.length === 1 && rawCookies[0].indexOf('session=abc.') >= 0, rawCookies.join('; '));
+  const verdict = jar.verify(rawCookies[0]);
+  check('cookie verify roundtrip', verdict.session && verdict.session.valid === true && verdict.session.value === 'abc', JSON.stringify(verdict));
+
+  // Log
+  const log = Log.channel('memory');
+  log.info('hello {name}', { name: 'berry' });
+  check('log writes', log.records.length === 1 && log.records[0].message === 'hello {name}', JSON.stringify(log.records[0] || {}));
+
+  // Queue (sync driver)
+  const q = new Queue({ driver: 'sync' });
+  const qSeen = [];
+  q.resolve('send', (payload) => { qSeen.push(payload.to); return true; });
+  const qRec = q.push('send', { to: 'a@b.c' });
+  check('queue sync executed', qSeen.length === 1 && qSeen[0] === 'a@b.c', qSeen.join(','));
+  check('queue sync processed', q.processed === 1, String(q.processed));
+  check('queue sync not failed', qRec.failed !== true, JSON.stringify(qRec));
+
+  // Artisan + MOCHILARA_ARGS
+  const art = new Artisan();
+  art.command('hello', 'Say hello', (args, options, io) => { io.line('hi ' + (args[0] || '')); return 0; });
+  const outcome = art.call('hello', ['world']);
+  check('artisan call', outcome.status === 0 && outcome.io.output() === 'hi world', outcome.io.output());
+  const argvParsed = parseArgv(['mbjs', 'artisan', 'hello', 'x']);
+  check('parseArgv command', argvParsed.command === 'hello', String(argvParsed.command));
+  const artIo = art.handle(['hello', 'bob']);
+  check('artisan handle bare list', artIo === 0, String(artIo));
 }
 
 /* ------------------------------------------------------------------ */

@@ -9,7 +9,7 @@ every shim is documented below).
 repo:    MochiLara
 engine:  mbjs (MochiBerry 0.0.4_alpha)
 lang:    JavaScript (mochiberry) + C99 (native core)
-status:  green — scripts/test-framework.js: 121 passed / 0 failed
+status:  green — scripts/test-framework.js: 157 passed / 0 failed
 ```
 
 ## Why
@@ -45,7 +45,21 @@ MochiLara/
 │     ├─ container.js            Container / bind / singleton / instance
 │     ├─ hash.js                 sha256 / HMAC / timing-safe / sign / verify
 │     ├─ config.js               config loader + rootPath
+│     ├─ blade.js                Blade compiler (@if/@foreach/@section/@extends/...)
+│     ├─ collection.js           Collection + collect() (Laravel Collection)
+│     ├─ arr.js                  Arr::only/except/flatten/get/...
+│     ├─ str.js                  Str + Stringable (snake/camel/slug/random/...)
+│     ├─ paginator.js            paginate() (Laravel paginator shape)
+│     ├─ rate-limiter.js         RateLimiter (hit/tooManyAttempts)
+│     ├─ cookie.js               CookieJar (signed cookies, verify)
+│     ├─ fs.js                   file helpers (append/ensureDir shimmed)
+│     ├─ log.js                  Log + Channel (single/daily/stack/memory)
+│     ├─ mail.js                 Mail + Mailable (transport = log by default)
+│     ├─ queue.js                Queue (sync / database drivers)
+│     ├─ migrations.js           Migration + MigrationRunner
+│     ├─ artisan.js              Artisan console + parseArgv + argsFromEnv
 │     └─ index.js                public entry point
+├─ bin/mochilara.js             CLI entry (reads MOCHILARA_ARGS)
 ├─ mochi_modules/mochilara/      native C core (loads as an engine plugin)
 │  ├─ native/mochilara.c         non-blocking Winsock2 HTTP server + SQLite bridge
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
@@ -110,17 +124,56 @@ Run the suite:
 mbjs.exe --std -m scripts/test-framework.js
 ```
 
+## Laravel-parity layer
+
+The framework ships the helpers Laravel apps reach for every day, shaped the
+same way (parity of form, not a port of PHP code):
+
+- **`Collection` / `collect()`** — map, filter, reduce, sum, count, first,
+  last, pluck, groupBy, sortBy, chunk, ...
+- **`Arr`** — only, except, flatten, get, has, first, last, ...
+- **`Str` / `str()`** — snake, camel, kebab, slug, title, after, before,
+  contains, startsWith, endsWith, limit, words, mask, random (CSPRNG), uuid,
+  ulid, ... plus the fluent `Stringable`.
+- **`paginate()`** — Laravel paginator shape (`data`, `total`, `last_page`,
+  `current_page`, `has_more_pages`, ...).
+- **`RateLimiter`** — `hit` / `tooManyAttempts` / `remaining` with sliding
+  windows.
+- **`CookieJar`** — `signed()` (HMAC-SHA256, `value.<64-hex>`), `verify()`,
+  `forget()`, drained via `toHeader()`.
+- **`Log` / `Channel`** — `single` / `daily` / `stack` / `memory` channels
+  with Laravel's level names.
+- **`Mail` / `Mailable`** — mailable DSL; the default transport writes to a
+  log channel (the C core has no SMTP), a real transport can be injected.
+- **`Queue`** — `sync` and `database` drivers, `push` / `later` / `work`.
+- **`Migration` / `MigrationRunner`** — up/down migrations over the Schema
+  builder.
+- **`Artisan`** — command console. mbjs has **no `process.argv`**, so a real
+  CLI reads `MOCHILARA_ARGS`:
+
+  ```
+  MOCHILARA_ARGS="migrate --force" mbjs.exe bin/mochilara.js
+  ```
+
+- **`Blade`** — a real compiler for `@if / @elseif / @else / @unless /
+  @foreach / @forelse / @section / @yield / @extends / @php / @verbatim` plus
+  `{{ }}` (escaped) and `{{{ }}}` (raw), built on `new Function` (which mbjs
+  exposes). Templates containing an `@` directive go through Blade; templates
+  without one keep the lighter `interpolate` path.
+
 ## Measured (not guessed)
 
 Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 
-- **121 / 121 checks pass** in ~5 s, including a real subprocess HTTP server
-  exercised over Winsock2 by the native client.
+- **157 / 157 checks pass** in ~5 s, including a real subprocess HTTP server
+  exercised over Winsock2 by the native client, a Blade layout rendered via
+  `@extends`, and a sync Queue job executed inline.
 - `sha256('berry')` is byte-identical to Python `hashlib` output; `sha256('abc')`
   matches the FIPS-180 vector. SHA-256 is implemented in the C core, not JS.
 - `Cache.forget`, `Model.update` (returns affected-row count), middleware
-  short-circuit, and view `{{ }}` auto-escaping are all covered by checks that
-  were originally failing and are now green.
+  short-circuit, view `{{ }}` auto-escaping, signed-cookie `verify`, and the
+  Blade directive compiler are all covered by checks that were originally
+  failing and are now green.
 
 ## Honest limits
 
@@ -129,6 +182,16 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   to a Laravel bcrypt table. Do not ship it for a password column in production
   without swapping in a real KDF.
 - **SQLite-only** driver. The native core speaks one database dialect.
+- **Mail has no SMTP transport** — the default transport writes to a log
+  channel. Inject a real transport via `transport(send)` if you need to send.
+- **mbjs has no `process.argv`** — the Artisan CLI reads `MOCHILARA_ARGS`
+  (`bin/mochilara.js`). In-process you can pass the argv array to `handle()`
+  directly.
+- **`mbjs:std` has no `append`/`mkdir`** — `fs.appendFile` is read+write and
+  `fs.ensureDir` shells out to the platform `mkdir` (both documented in
+  `fs.js`).
+- **Blade `@php` reads/writes the base scope** — loop locals set by
+  `@foreach` are not visible inside a `@php` block (documented in `blade.js`).
 - **mbjs quirks** encoded in the code, so they are not surprises:
   - `new X().method()` (chaining on a `new` expression) throws "not a function";
     build objects in separate statements (see `schema.js`).
