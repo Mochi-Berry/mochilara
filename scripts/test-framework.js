@@ -79,6 +79,30 @@ import {
   sha256HexText,
   hmacSha256Hex,
   hexToBytes,
+  value,
+  blank,
+  filled,
+  tap,
+  withValue,
+  optional,
+  throw_if,
+  throw_unless,
+  transform,
+  class_basename,
+  UrlGenerator,
+  substituteParams,
+  VerifyCsrfToken,
+  csrfToken,
+  csrfField,
+  tokensMatch,
+  HttpException,
+  NotFoundHttpException,
+  ForbiddenHttpException,
+  MethodNotAllowedHttpException,
+  abort,
+  report,
+  handler,
+  renderException,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -1568,6 +1592,216 @@ section('s3 disk (sigv4 signing + live mock s3)');
       } catch {}
     }
   }
+}
+
+/* ------------------------------------------------------------------ */
+section('group A: helpers, url generator, csrf, exceptions, api resource');
+/* ------------------------------------------------------------------ */
+{
+  /* ---- global helpers ---- */
+  check('value closure', value(() => 5) === 5, '');
+  check('value forwards args', value((a, b) => a + b, 2, 3) === 5, '');
+  check('value passthrough', value(7) === 7, '');
+  check('blank null', blank(null) === true, '');
+  check('blank empty string', blank('') === true, '');
+  check('blank whitespace only', blank('   ') === true, '');
+  check('blank empty array', blank([]) === true, '');
+  check('blank empty object', blank({}) === true, '');
+  check('filled zero', filled(0) === true, '');
+  check('filled object', filled({ a: 1 }) === true, '');
+  check('blank false stays false', blank(false) === false, '');
+  check('tap returns value', tap(7, () => {}) === 7, '');
+  let gaTapSeen = null;
+  tap(9, (v) => { gaTapSeen = v; });
+  check('tap sees the value', gaTapSeen === 9, String(gaTapSeen));
+  check('withValue maps', withValue(3, (n) => n * 2) === 6, '');
+  check('optional fallback', optional(null, (v) => v, 'd') === 'd', '');
+  check('optional runs callback', optional('a', (v) => v.toUpperCase()) === 'A', '');
+  check('throw_if throws', (() => { try { throw_if(true, 'boom'); return 'no'; } catch (e) { return String(e.message); } })() === 'boom', '');
+  check('throw_if silent when false', throw_if(false, 'x') === undefined, '');
+  check('throw_unless throws', (() => { try { throw_unless(false, 'nope'); return 'no'; } catch (e) { return String(e.message); } })() === 'nope', '');
+  check('throw_unless silent when true', throw_unless(true, 'x') === undefined, '');
+  check('transform default on blank', transform('', (v) => v, 42) === 42, '');
+  check('transform applies', transform('a', (v) => v + 'b') === 'ab', '');
+  check('class_basename', class_basename('App\\Http\\Controllers\\PostController') === 'PostController', '');
+
+  /* ---- exceptions + handler ---- */
+  check('abort 404', (() => { try { abort(404, 'nope'); return false; } catch (e) { return e instanceof NotFoundHttpException && e.status === 404 && e.message === 'nope'; } })(), '');
+  check('abort 403 default', (() => { try { abort(403); } catch (e) { return e.message; } })() === 'Forbidden', '');
+  check('abort 429 default', (() => { try { abort(429); } catch (e) { return e.message; } })() === 'Too Many Requests', '');
+  check('abort 405 type', (() => { try { abort(405, 'PUT only'); } catch (e) { return e instanceof MethodNotAllowedHttpException && e.message === 'PUT only'; } })(), '');
+  const gaCaptures = [];
+  handler.reportable((e) => { gaCaptures.push(String(e.message)); });
+  report(new Error('memo'));
+  check('report reaches reportable', gaCaptures.length === 1 && gaCaptures[0] === 'memo', gaCaptures.join('|'));
+  report('plain string');
+  check('non-errors are ignored', gaCaptures.length === 1, String(gaCaptures.length));
+  check('handler records the throw', handler.reported().length >= 1, String(handler.reported().length));
+  const gaRendered = [];
+  handler.renderable(NotFoundHttpException, (e, req, res) => { gaRendered.push(e.name + ':' + e.message); });
+  const gaFakeRes = { status(c) { this.statusSeen = c; return this; }, json() { return this; }, send() { return this; } };
+  handler.render(new NotFoundHttpException('gone'), null, gaFakeRes);
+  check('renderable fires for the class', gaRendered.length === 1 && gaRendered[0] === 'NotFoundHttpException:gone', gaRendered.join(','));
+
+  /* ---- csrf ---- */
+  const gaSession = { _v: {}, put(k, v) { this._v[k] = v; }, get(k) { return this._v[k]; } };
+  const gaToken = csrfToken(gaSession);
+  check('csrf token is 32 hex', /^[0-9a-f]{32}$/.test(gaToken), 'redacted');
+  check('csrf token stable per session', csrfToken(gaSession) === gaToken, '');
+  check('csrf field markup', csrfField(gaSession).indexOf('name="_token"') >= 0, '');
+  check('tokensMatch equal', tokensMatch('abc', 'abc') === true, '');
+  check('tokensMatch differs', tokensMatch('abc', 'abd') === false, '');
+  check('tokensMatch length mismatch', tokensMatch('abc', 'ab') === false, '');
+  const gaMw = VerifyCsrfToken({ session: gaSession });
+  let gaNextCalled = false;
+  gaMw({ method: 'POST', path: '/x', body: { _token: gaToken }, header: () => undefined },
+    { status: () => ({ json: () => {} }) }, () => { gaNextCalled = true; });
+  check('csrf accepts the right token', gaNextCalled === true, String(gaNextCalled));
+  let gaStatus = null;
+  gaMw({ method: 'POST', path: '/x', body: { _token: 'bad' }, header: () => undefined },
+    { status: (c) => { gaStatus = c; return { json: () => {} }; } }, () => {});
+  check('csrf rejects a wrong token with 419', gaStatus === 419, String(gaStatus));
+  let gaHeaderStatus = null;
+  VerifyCsrfToken({ session: gaSession })(
+    { method: 'POST', path: '/x', body: {}, header: (n) => (n === 'x-csrf-token' ? gaToken : undefined) },
+    { status: (c) => { gaHeaderStatus = c; return { json: () => {} }; } }, () => {});
+  check('csrf accepts the x-csrf-token header', gaHeaderStatus === null, String(gaHeaderStatus));
+  let gaGetNext = false;
+  gaMw({ method: 'GET', path: '/x', body: {}, header: () => undefined },
+    { status: () => ({ json: () => {} }) }, () => { gaGetNext = true; });
+  check('csrf skips GET', gaGetNext === true, '');
+  let gaExceptNext = false;
+  VerifyCsrfToken({ session: gaSession, except: ['/webhook/*'] })(
+    { method: 'POST', path: '/webhook/stripe', body: {}, header: () => undefined },
+    { status: () => ({ json: () => {} }) }, () => { gaExceptNext = true; });
+  check('csrf except skips wildcard paths', gaExceptNext === true, '');
+
+  /* ---- url generator / signed routes ---- */
+  const gaRoutes = [
+    { name: 'users.show', method: 'GET', path: '/users/{user}' },
+    { name: 'users.store', method: 'POST', path: '/users' },
+    { name: 'opt.param', method: 'GET', path: '/x/{y?}' },
+    { name: 'files.show', method: 'GET', path: '/files/*' },
+  ];
+  const gaGen = new UrlGenerator({ routes: gaRoutes, root: 'http://berry.test', key: 'k' });
+  check('url route substitution', gaGen.routeUrl('users.show', { user: 7 }) === 'http://berry.test/users/7',
+    gaGen.routeUrl('users.show', { user: 7 }));
+  check('url route relative', gaGen.routeUrl('users.show', { user: 7 }, false) === '/users/7', '');
+  check('url route encodes params', gaGen.routeUrl('users.show', { user: 'a/b c' }) === 'http://berry.test/users/a%2Fb%20c',
+    gaGen.routeUrl('users.show', { user: 'a/b c' }));
+  check('url route optional dropped', gaGen.routeUrl('opt.param', {}) === 'http://berry.test/x',
+    gaGen.routeUrl('opt.param', {}));
+  check('url query string', gaGen.url('/home', { a: 1, b: 2 }) === 'http://berry.test/home?a=1&b=2',
+    gaGen.url('/home', { a: 1, b: 2 }));
+  check('url without query', gaGen.url('/home') === 'http://berry.test/home', gaGen.url('/home'));
+  check('unknown route throws', (() => { try { gaGen.routeUrl('nope'); return 'no'; } catch (e) { return String(e.message).indexOf('not defined') >= 0; } })(), '');
+  check('substituteParams bare', substituteParams('/u/{id}/{x?}', { id: 3 }) === '/u/3',
+    substituteParams('/u/{id}/{x?}', { id: 3 }));
+  const gaSigned = gaGen.signedRoute('users.show', { user: 7 });
+  check('signed route base', gaSigned.split('?')[0] === 'http://berry.test/users/7', '');
+  check('signed route carries a 64-hex signature', /[?&]signature=[0-9a-f]{64}$/.test(gaSigned), 'redacted');
+  check('signed route verifies', gaGen.hasValidSignature(gaSigned).valid === true, '');
+  check('signed route reason null', gaGen.hasValidSignature(gaSigned).reason === null, '');
+  const gaTemp = gaGen.signedRoute('users.show', { user: 7 }, 3600);
+  check('temporary route adds expires', gaTemp.indexOf('expires=') >= 0, '');
+  check('temporary route verifies', gaGen.hasValidSignature(gaTemp).valid === true, '');
+  check('tampered signature rejected', gaGen.hasValidSignature(gaTemp + 'x').valid === false, '');
+  check('missing signature rejected', gaGen.hasValidSignature(gaSigned.split('?')[0]).valid === false, '');
+  check('expired route reports expired', gaGen.hasValidSignature(gaGen.signedRoute('users.show', { user: 7 }, -10)).expired === true, '');
+  check('signing is deterministic', gaGen.signedRoute('users.show', { user: 7 }) === gaSigned, '');
+  check('different key changes the signature',
+    gaGen.signUrl('http://berry.test/users/7', null, 'other') !== gaGen.signUrl('http://berry.test/users/7', null, 'k'), '');
+
+  /* ---- api resource routes + live exception rendering ---- */
+  const gaController = {
+    index: () => ({ list: [1, 2] }),
+    show: (req, res, params) => ({ id: params.post, from: 'show' }),
+    store: (req, res) => ({ store: true }),
+    create: (req, res) => ({ form: true }),
+    edit: (req, res, params) => ({ edit: params.post }),
+    update: (req, res, params) => ({ update: params.post }),
+    destroy: (req, res, params) => ({ destroy: params.post }),
+  };
+  const gaApp = createApplication({ debug: false });
+  gaApp.apiResource('/posts', gaController);
+  const gaRoutesOut = gaApp.routeDescriptors();
+  const gaNames = gaRoutesOut.map((r) => r.name);
+  check('apiResource registers index', gaNames.indexOf('posts.index') >= 0, gaNames.join(','));
+  check('apiResource registers show', gaNames.indexOf('posts.show') >= 0, '');
+  check('apiResource registers store/update/destroy',
+    gaNames.indexOf('posts.store') >= 0 && gaNames.indexOf('posts.update') >= 0 && gaNames.indexOf('posts.destroy') >= 0, '');
+  check('apiResource only filters the verbs', (() => {
+    const list = createApplication({});
+    list.apiResource('/things', gaController, { only: ['index', 'show'] });
+    const names = list.routeDescriptors().map((r) => r.name);
+    return names.indexOf('things.store') === -1 && names.indexOf('things.index') >= 0;
+  })(), '');
+  check('apiResource api:false adds create/edit', (() => {
+    const htmlApp = createApplication({});
+    htmlApp.apiResource('/articles', gaController, { api: false });
+    const names = htmlApp.routeDescriptors().map((r) => r.name);
+    return names.indexOf('articles.create') >= 0 && names.indexOf('articles.edit') >= 0;
+  })(), '');
+  check('apiResource names override', (() => {
+    const named = createApplication({});
+    named.apiResource('/posts', gaController, { names: { show: 'posts.detail' } });
+    return named.route('posts.detail') !== null;
+  })(), '');
+
+  const gaDispatch = async (app, method, path) => {
+    const response = new Response();
+    await app.handle(new Request(method + ' ' + path + ' HTTP/1.1\r\nHost: berry.test\r\n\r\n'), response);
+    return response;
+  };
+  const gaShowRes = await gaDispatch(gaApp, 'GET', '/posts/9');
+  check('apiResource show routes', gaShowRes.statusCode === 200 && JSON.parse(gaShowRes.body).id === '9', gaShowRes.body);
+  const gaListRes = await gaDispatch(gaApp, 'GET', '/posts');
+  check('apiResource index routes', gaListRes.statusCode === 200 && JSON.parse(gaListRes.body).list.length === 2, gaListRes.body);
+
+  const gaAbortApp = createApplication({ debug: false });
+  gaAbortApp.get('/missing-model', () => { abort(404, 'Post not found'); });
+  gaAbortApp.get('/boom', () => { throw new Error('internal kaboom'); });
+  gaAbortApp.get('/forbidden', () => { throw new ForbiddenHttpException('nope'); });
+  const gaAbortRes = await gaDispatch(gaAbortApp, 'GET', '/missing-model');
+  check('abort() renders 404 json', gaAbortRes.statusCode === 404 && JSON.parse(gaAbortRes.body).message === 'Post not found',
+    gaAbortRes.body);
+  const gaForbiddenRes = await gaDispatch(gaAbortApp, 'GET', '/forbidden');
+  check('http exception renders its status', gaForbiddenRes.statusCode === 403 && JSON.parse(gaForbiddenRes.body).message === 'nope',
+    gaForbiddenRes.body);
+  const gaBoomRes = await gaDispatch(gaAbortApp, 'GET', '/boom');
+  check('non-http exception renders 500 outside debug',
+    gaBoomRes.statusCode === 500 && JSON.parse(gaBoomRes.body).message === 'Internal Server Error', gaBoomRes.body);
+  const gaStubRes = () => {
+    const stub = { statusCode: 200, body: '', status(c) { this.statusCode = c; return this; },
+      json(o) { this.body = JSON.stringify(o); return this; }, send(b) { this.body = b; return this; } };
+    return stub;
+  };
+  const gaHidden = gaStubRes();
+  renderException(new Error('secret detail'), gaHidden, { debug: false });
+  check('renderException hides the message outside debug', gaHidden.body.indexOf('secret detail') === -1, gaHidden.body);
+  check('renderException status 500 outside debug', gaHidden.statusCode === 500, String(gaHidden.statusCode));
+  const gaShown = gaStubRes();
+  renderException(new Error('secret detail'), gaShown, { debug: true });
+  check('renderException shows the message in debug', gaShown.body.indexOf('secret detail') >= 0, gaShown.body);
+  const gaNotFound = gaStubRes();
+  renderException(new NotFoundHttpException('gone away'), gaNotFound, { debug: false });
+  check('renderException maps http exceptions to their status',
+    gaNotFound.statusCode === 404 && JSON.parse(gaNotFound.body).message === 'gone away', gaNotFound.body);
+
+  /* ---- live: csrf round-trip through the dispatcher ---- */
+  const gaLiveSession = { _v: {}, put(k, v) { this._v[k] = v; }, get(k) { return this._v[k]; } };
+  const gaFormApp = createApplication({ debug: false });
+  gaFormApp.get('/form', (req, res) => res.html(csrfField(gaLiveSession)));
+  gaFormApp.post('/submit', (req, res) => res.json({ ok: true }), { middleware: [VerifyCsrfToken({ session: gaLiveSession })] });
+  const formRes = await gaDispatch(gaFormApp, 'GET', '/form');
+  check('csrf field is served', formRes.statusCode === 200 && formRes.body.indexOf('name="_token"') >= 0,
+    formRes.body.split('\n')[0]);
+  const liveToken = String(formRes.body).split('value="')[1].split('"')[0];
+  const goodPost = await gaDispatch(gaFormApp, 'POST', '/submit?_token=' + liveToken);
+  check('csrf roundtrip accepts the token', goodPost.statusCode === 200 && JSON.parse(goodPost.body).ok === true,
+    goodPost.body);
+  const badPost = await gaDispatch(gaFormApp, 'POST', '/submit?_token=deadbeef');
+  check('csrf roundtrip rejects a bad token with 419', badPost.statusCode === 419, String(badPost.statusCode));
 }
 
 /* ------------------------------------------------------------------ */

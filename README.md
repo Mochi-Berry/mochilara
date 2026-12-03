@@ -9,7 +9,7 @@ every shim is documented below).
 repo:    MochiLara
 engine:  mbjs (MochiBerry 0.0.4_alpha)
 lang:    JavaScript (mochiberry) + C99 (native core)
-status:  green — scripts/test-framework.js: 157 passed / 0 failed
+status:  green — scripts/test-framework.js: 504 passed / 0 failed
 ```
 
 ## Why
@@ -54,6 +54,10 @@ MochiLara/
 │     ├─ cookie.js               CookieJar (signed cookies, verify)
 │     ├─ fs.js                   file layer (os.remove/readdir/stat + append)
 │     ├─ js-crypto.js            pure-JS SHA-256 + HMAC-SHA256 (byte keys)
+│     ├─ helpers.js              value/blank/filled/tap/with/optional/throw_if/transform
+│     ├─ urls.js                 UrlGenerator + signed / temporary signed routes
+│     ├─ csrf.js                 VerifyCsrfToken + csrfToken (419 on mismatch)
+│     ├─ exceptions.js           HttpException family, abort(), handler, report()
 │     ├─ storage.js              Storage facade + local/memory/null disks + registerDriver
 │     ├─ storage-s3.js           S3 disk: SigV4 signing, REST ops, presigned URLs
 │     ├─ log.js                  Log + Channel (single/daily/stack/memory)
@@ -75,7 +79,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (425 checks)
+│  ├─ test-framework.js          the suite (504 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -211,6 +215,35 @@ same way (parity of form, not a port of PHP code):
   `os.stat` for size/mtime. `Storage.extend(name, driverOrConfig)` adds disks.
 - **`UploadedFile`** — `store()` / `storeAs()` / `extension()` / `mimeType()` /
   `size()` / `isValid()` and `UploadedFile.fake()` for tests.
+- **Global helpers** — `value()`, `blank()`, `filled()`, `optional()`, `tap()`,
+  `with()`, `throw_if()`, `throw_unless()`, `transform()`, `class_basename()`.
+  `blank()` trims (a whitespace-only string *is* blank, like Laravel), and
+  frames are dependency-free: no `bcrypt`, no `preg_replace`, no `ctype_*`.
+- **`UrlGenerator`** — `app.url().route('users.show', {user: 7})`,
+  `->url('/path', query)`, `->current()`, plus `signedRoute(name)` /
+  `temporarySignedRoute(name, expires)` (HMAC-SHA256 over the URL, `expires`
+  unix timestamp) and `hasValidSignature()` returning
+  `{valid, expired, reason}`. Params are RFC 3986 percent-encoded by hand
+  (unreserved + `%2F`), and the implementation is verified char-for-char
+  against mbjs's own `encodeURIComponent`.
+- **`VerifyCsrfToken`** — `app.use(VerifyCsrfToken({ session }))` (Laravel 11
+  also accepts `{ except: ['/webhook/*'] }`, and
+  `app.middleware('csrf', VerifyCsrfToken({...}))` for route middleware).
+  Token is read from the session (one per session), compared against the
+  `x-csrf-token` header, `_token` in the body (form or raw) or the query
+  string, using a constant-time comparison; a mismatch answers **419** with
+  `{error: 'token_mismatch', message}`.
+- **`abort()` + exception `Handler`** — `abort(404, 'Post not found')` throws
+  the right `HttpException` (`NotFound`/`Forbidden`/`Unauthorized`/
+  `MethodNotAllowed`/`ThrottleRequests`/`Validation`), `handler.reportable(fn)`
+  and `handler.renderable(Class, fn)` mirror Laravel 11, `report()` only runs
+  for real `Error`s, and `renderException()` swallows the internal message
+  outside debug (non-HTTP exceptions answer a plain 500).
+- **`apiResource()`** — `app.apiResource('/posts', PostController,
+  {only, except, names, api, parameter})`, registering index/show/store/update/
+  destroy with Laravel's names (`posts.show`) and `{post}` as the route
+  parameter. Actions receive `(req, res, params)`; `api: false` also adds
+  `create`/`edit`. Route middleware accepts an inline closure, not only names.
 - **Multipart uploads** — `Request` parses `multipart/form-data` (RFC 7578):
   text fields land in `request.body` / `request.input()`, file parts in
   `request.files`, with `request.file('avatar')` returning an `UploadedFile`,
@@ -250,7 +283,14 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **425 / 425 checks pass** (current) — the extra 52 cover the S3 disk: the two
+- **504 / 504 checks pass** (current) — the extra 79 cover Group A: the global
+  helpers (including `blank('   ')`), signed and temporary signed routes
+  (verify / tamper / expiry / determinism), the CSRF middleware end to end
+  (good token, wrong token → 419, header token, `except` wildcard, GET skip,
+  and a live round trip through the dispatcher), the exception family plus a
+  live `abort(404)` rendering and the 500-without-message rule outside debug,
+  and `apiResource()` verbs/names/`only`/`api:false`.
+- **425 / 425 checks pass** — the extra 52 before that cover the S3 disk: the two
   worked SigV4 examples from the AWS docs reproduced byte for byte (canonical
   request, string-to-sign hash, signature, `Authorization` header), an
   independent ListObjectsV2 canonical-request vector, the pure-JS SHA-256/HMAC
@@ -273,6 +313,24 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   failing and are now green.
 
 ## Honest limits
+
+- **Group A closes the visible JS-side Laravel 12 gaps, not the C-side ones.**
+  `helpers.js` / `urls.js` / `csrf.js` / `exceptions.js` are pure JS and need
+  no core change; feature flags, search, OAuth2 and MCP still need their own
+  modules (see below).
+- **`abort()`/`report()` live on the global handler instance.** Multiple
+  applications in one process share `handler`, so a `reportable()` registered
+  by one test also sees the next one's exceptions (the suite relies on this).
+- **CSRF stores the token in the session you hand it.** Without a session, each
+  `csrfToken()` call returns a fresh token, so a real app must pass a session
+  (or use `{ token: '...' }` for a fixed token).
+- **Signed routes sign the absolute URL string** — the signature covers the
+  full URL as built (including the query string), and the verification is a
+  constant-time compare of the two hex digests, not a signature-format check.
+- **`apiResource()` naive-singularizes the route parameter** (`/posts` →
+  `{post}`). Pass `{ parameter: 'postId' }` when that is wrong.
+- **`renderException()` answers JSON.** There is no HTML error page renderer;
+  Laravel's `resources/views/errors/404.blade.php` is not emulated.
 
 - **Password hashing is SHA-256 via `Hash.check` (timing-safe), NOT bcrypt.**
   The C core has no bcrypt. A MochiLara `password_hash` column is not portable
