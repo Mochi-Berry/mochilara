@@ -844,6 +844,8 @@ section('storage (multi-driver filesystem)');
   const localCopied = local.copy('notes/img/y.txt', 'notes/three.txt');
   check('local copy', localCopied === true, String(localCopied))
   check('local copy readback', local.get('notes/three.txt') === 'deep', String(local.get('notes/three.txt')))
+  check('local visibility reads the permission bits', local.getVisibility('notes/three.txt'), 'public');
+  check('local setVisibility is unsupported (honest)', local.setVisibility('notes/three.txt', 'private') === false, String(local.setVisibility('notes/three.txt', 'private')))
   const localDirRemoved = local.deleteDirectory('notes/img');
   check('local deleteDirectory removes files', localDirRemoved === true, String(localDirRemoved))
   check('local deleteDirectory cleared the child', local.exists('notes/img/y.txt') === false, String(local.exists('notes/img/y.txt')))
@@ -869,6 +871,25 @@ section('storage (multi-driver filesystem)');
   const storeAsPath = up.storeAs(mgr, 'avatars/custom.png');
   check('upload storeAs', storeAsPath === 'avatars/custom.png', String(storeAsPath))
   check('upload storeAs readback', mgr.get('avatars/custom.png') === 'PNGDATA', String(mgr.get('avatars/custom.png')))
+
+  // visibility (Laravel: 'public' | 'private')
+  mgr.put('vis/a.txt', 'A', 'public');
+  check('memory visibility from put', mgr.getVisibility('vis/a.txt'), 'public');
+  check('memory setVisibility', mgr.setVisibility('vis/a.txt', 'private'), true);
+  check('memory visibility after set', mgr.getVisibility('vis/a.txt'), 'private');
+  check('memory visibility of a missing file', mgr.getVisibility('vis/none.txt') === null, String(mgr.getVisibility('vis/none.txt')))
+
+  // putFile + storePublicly (Laravel shapes)
+  const uploadForFile = new UploadedFile({ name: 'doc', filename: 'report.pdf', type: 'application/pdf', content: 'PDF' });
+  const putFilePath = String(mgr.putFile('reports', uploadForFile));
+  check('putFile returns a generated path', /^reports\/[0-9a-f]{20}\.pdf$/.test(putFilePath), true);
+  check('putFile stored the content', mgr.get(putFilePath), 'PDF');
+  const publicPath = String(uploadForFile.storePublicly(mgr, 'public-docs'));
+  check('storePublicly returns a path', /^public-docs\/[0-9a-f]{20}\.pdf$/.test(publicPath), true);
+  check('storePublicly sets the visibility', mgr.getVisibility(publicPath), 'public');
+  const publicAs = String(uploadForFile.storePubliclyAs(mgr, 'public-docs', 'fixed.pdf'));
+  check('storePubliclyAs keeps the name', publicAs, 'public-docs/fixed.pdf');
+  check('storePubliclyAs visibility', mgr.getVisibility(publicAs), 'public');
   const faked = UploadedFile.fake({ name: 'doc', filename: 'a.txt', type: 'text/plain', content: 'body' });
   check('fake upload mime', faked.mimeType() === 'text/plain', String(faked.mimeType()))
   check('fake upload content', faked.content() === 'body', String(faked.content()))
