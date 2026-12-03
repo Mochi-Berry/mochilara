@@ -143,6 +143,13 @@ same way (parity of form, not a port of PHP code):
   `limit`) and stay bound.
 - **`factory()` / `Factory` / `Seeder`** — database factories (`count`,
   `state`, `create`) and a `Seeder` base class.
+- **Model events & observers** — `retrieved`, `creating`, `created`,
+  `updating`, `updated`, `saving`, `saved`, `deleting`, `deleted`.
+  Register with `Model.listen('created', fn)` or `Model.observe(new Observer)`
+  (any method named after an event becomes a listener). A listener returning
+  `false` **halts** the write — Laravel's `saving`/`creating` semantics.
+  Events dispatch synchronously because mbjs model writes are synchronous.
+  Registries are per-model-class (WeakMap), so subclasses never leak listeners.
 - **`paginate()`** — Laravel paginator shape (`data`, `total`, `last_page`,
   `current_page`, `has_more_pages`, ...).
 - **`RateLimiter`** — `hit` / `tooManyAttempts` / `remaining` with sliding
@@ -176,8 +183,10 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **157 / 157 checks pass** in ~5 s, including a real subprocess HTTP server
   exercised over Winsock2 by the native client, a Blade layout rendered via
   `@extends`, and a sync Queue job executed inline.
-- **177 / 177 checks pass** (current) — the extra 20 cover Eloquent relations,
-  scopes, accessors/mutators, and factories.
+- **177 / 177 checks pass** — the extra 20 cover Eloquent relations, scopes,
+  accessors/mutators, and factories.
+- **185 / 185 checks pass** (current) — the extra 8 cover Model lifecycle
+  events + observers (including the `false`-halting `saving` guard).
 - `sha256('berry')` is byte-identical to Python `hashlib` output; `sha256('abc')`
   matches the FIPS-180 vector. SHA-256 is implemented in the C core, not JS.
 - `Cache.forget`, `Model.update` (returns affected-row count), middleware
@@ -209,6 +218,10 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **`belongsToMany` runs two queries** (pivot rows, then related rows) because
   the QueryBuilder has no JOIN; the pivot table is only used to collect ids.
   Documented limit — fine for small/medium result sets.
+- **`Model.table` pluralization is naive** — it appends `s` (
+  `Post` -> `posts`, but also `Post2` -> `post2s`). Override with
+  `static get table() { return 'posts'; }` when the class name does not map
+  cleanly to the table name.
 - **mbjs quirks** encoded in the code, so they are not surprises:
   - `new X().method()` (chaining on a `new` expression) throws "not a function";
     build objects in separate statements (see `schema.js`).

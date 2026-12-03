@@ -46,6 +46,9 @@ import {
   factory,
   Factory,
   Seeder,
+  Observer,
+  MODEL_EVENTS,
+  Dispatcher,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -365,6 +368,89 @@ section('eloquent relations, scopes, accessors, factories');
   check('factory state', st.create().active === 1, String(st.create().active));
 
   db.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('model events & observers');
+/* ------------------------------------------------------------------ */
+{
+  const db = new Database(':memory:');
+  db.exec('create table users(id integer primary key, name text, email text, active integer default 1)');
+  db.exec('create table posts(id integer primary key, user_id integer, title text)');
+
+  class User extends Model {}
+  class Post extends Model {}
+  User.setDatabase(db);
+  Post.setDatabase(db);
+
+  const order = [];
+  User.listen('creating', (u) => { order.push('creating:' + u.name); });
+  User.listen('created', (u) => { order.push('created:' + u.id); });
+  const u = User.create({ name: 'myana', email: 'a@b.c', active: 1 });
+  check('evt create fires creating+created',
+    order[0] === 'creating:myana' && order[1] === 'created:1', order.join('|'));
+
+  let retrievedCount = 0;
+  User.listen('retrieved', () => { retrievedCount += 1; });
+  User.find(u.id);
+  const also = User.all();
+  check('evt retrieved fires per read', retrievedCount >= 2, String(retrievedCount));
+
+  // save() insert path fires saving -> creating -> created -> saved
+  const order2 = [];
+  const pdb = new Database(':memory:');
+  pdb.exec('create table posts(id integer primary key, user_id integer, title text)');
+  class Post2 extends Model { static get table() { return 'posts'; } }
+  Post2.setDatabase(pdb);
+  for (const ev of ['saving', 'creating', 'created', 'saved']) {
+    Post2.listen(ev, () => order2.push(ev));
+  }
+  const post = new Post2({ title: 'first', user_id: u.id });
+  post.save();
+  check('evt save insert order', order2.join('|') === 'saving|creating|created|saved', order2.join('|'));
+
+  // save() update path fires saving -> updating -> updated -> saved
+  const order3 = [];
+  for (const ev of ['saving', 'updating', 'updated', 'saved']) {
+    Post2.listen(ev, () => order3.push(ev));
+  }
+  post.title = 'second';
+  post.save();
+  check('evt save update order', order3.join('|') === 'saving|updating|updated|saved', order3.join('|'));
+
+  // Observer: deleting listener + saved-halt via `saving` returning false
+  const olog = [];
+  class PostObserver extends Observer {
+    deleting(model) { olog.push('deleting:' + model.title); }
+  }
+  Post2.observe(new PostObserver());
+  const delN = post.delete();
+  check('evt observer deleting + delete', delN === 1 && olog[0] === 'deleting:second', olog.join('|'));
+  check('evt delete removes row', Post2.find(post.id) === null, '');
+
+  // Halting: `saving` returning false aborts the write (Laravel semantics).
+  class Guard extends Model { static get table() { return 'users'; } }
+  const gdb = new Database(':memory:');
+  gdb.exec('create table users(id integer primary key, name text, email text, active integer default 1)');
+  Guard.setDatabase(gdb);
+  Guard.observe(new (class extends Observer {
+    saving(model) { return Boolean(model.email); }  // no email -> halt
+  })());
+  const blocked = new Guard({ name: 'noemail' });
+  blocked.save();
+  check('evt halt blocks insert', blocked.__exists === false && Guard.all().length === 0,
+    'exists=' + blocked.__exists + ' rows=' + Guard.all().length);
+
+  // A generic sync Dispatcher halts on false too.
+  const bus = new Dispatcher();
+  bus.listen('validated', () => true);
+  bus.listen('validated', () => false);
+  bus.listen('validated', () => true);
+  check('Dispatcher halt on false', bus.dispatch('validated', null) === false, '');
+
+  db.close();
+  pdb.close();
+  gdb.close();
 }
 
 /* ------------------------------------------------------------------ */
