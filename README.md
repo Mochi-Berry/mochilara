@@ -58,6 +58,13 @@ MochiLara/
 │     ├─ queue.js                Queue (sync / database drivers)
 │     ├─ migrations.js           Migration + MigrationRunner
 │     ├─ artisan.js              Artisan console + parseArgv + argsFromEnv
+│     ├─ events.js               Model lifecycle events + Observer (sync, halt)
+│     ├─ factory.js              factory() / Factory / Seeder
+│     ├─ resource.js             JsonResource / ResourceCollection (API shaping)
+│     ├─ carbon.js               Carbon + now() date wrapper
+│     ├─ localization.js         Translator / lang / trans / __ / choice
+│     ├─ scheduler.js            Schedule / Event / cronMatches (manual dispatch)
+│     ├─ notifications.js        Notification + mail/database channels
 │     └─ index.js                public entry point
 ├─ bin/mochilara.js             CLI entry (reads MOCHILARA_ARGS)
 ├─ mochi_modules/mochilara/      native C core (loads as an engine plugin)
@@ -65,7 +72,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (121 checks)
+│  ├─ test-framework.js          the suite (270 checks)
 │  └─ server-under-test.js       live integration server
 └─ vendor/                       fetched reference repos + notes
 ```
@@ -141,6 +148,13 @@ same way (parity of form, not a port of PHP code):
   (`getXAttribute`/`setXAttribute`), plus `findOrFail`, `firstWhere`,
   `firstOrCreate`, `updateOrCreate`. Relations chain (`where`, `orderBy`,
   `limit`) and stay bound.
+- **ORM: soft deletes, casts, eager load** — `static softDeletes()` adds
+  `deleted_at` filtering to every query (withTrashed / onlyTrashed / restore /
+  trashed / forceDelete); `static casts()` declares `int` / `float` / `bool` /
+  `string` / `array` / `json` / `date` attributes (DB in, typed out; JSON
+  columns stored as JSON); `Model.with('posts')` eager loads — `EagerLoad` runs
+  **one query per relation type** instead of N+1 (belongsToMany still resolves
+  per parent).
 - **`factory()` / `Factory` / `Seeder`** — database factories (`count`,
   `state`, `create`) and a `Seeder` base class.
 - **Model events & observers** — `retrieved`, `creating`, `created`,
@@ -158,8 +172,28 @@ same way (parity of form, not a port of PHP code):
   `forget()`, drained via `toHeader()`.
 - **`Log` / `Channel`** — `single` / `daily` / `stack` / `memory` channels
   with Laravel's level names.
+- **`Gate` / `Policy`** — `Gate.define('update-post', fn)`, `Gate.policy(Post,
+  PostPolicy)`, `forUser`, `allows` / `denies` / `inspect` / `authorize`
+  (throws `AuthorizationException`), plus the `gate` facade.
+- **`JsonResource` / `ResourceCollection` / `PaginatedResourceResponse`** —
+  API shaping: `when()`, `whenLoaded()`, `mergeWhen()`, `additional()`; a
+  condition returning false **removes the key** (Laravel semantics, via a
+  `MISSING` sentinel stripped in `resolve()`/`toJson()`).
+- **`Carbon` / `now()`** — Laravel-shaped date wrapper (`addDays`, `diffInDays`,
+  `startOfDay`, `format`, ...); registering the `date`/`datetime` casts makes
+  Model attributes hydrate as Carbon and serialize as ISO-8601.
+- **`Translator` / `lang` / `trans` / `__()` / `choice()`** — line loading,
+  fallback locale, `:placeholder` replacement and plural selection.
+- **`Schedule` / `Event` / `cronMatches()` / `schedule()`** — cron-shaped task
+  definitions (`->dailyAt('13:00')->onSuccess(...)`) evaluated against the real
+  clock. Dispatch is **manual** — see the honest limits.
 - **`Mail` / `Mailable`** — mailable DSL; the default transport writes to a
   log channel (the C core has no SMTP), a real transport can be injected.
+- **`Notification` / `NotificationDispatcher`** — `via()` returning
+  `['mail', 'database']`, a `MailChannel` handing a Mailable to any injected
+  transport, and a `DatabaseChannel` writing a Laravel-shaped `notifications`
+  table (id/type/notifiable_type/notifiable_id/data/read_at/created_at) with
+  `unread()` / `markAsRead()`. The table is created lazily on first use.
 - **`Queue`** — `sync` and `database` drivers, `push` / `later` / `work`.
 - **`Migration` / `MigrationRunner`** — up/down migrations over the Schema
   builder.
@@ -185,8 +219,17 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   `@extends`, and a sync Queue job executed inline.
 - **177 / 177 checks pass** — the extra 20 cover Eloquent relations, scopes,
   accessors/mutators, and factories.
-- **185 / 185 checks pass** (current) — the extra 8 cover Model lifecycle
-  events + observers (including the `false`-halting `saving` guard).
+- **185 / 185 checks pass** — the extra 8 cover Model lifecycle events +
+  observers (including the `false`-halting `saving` guard).
+- **203 / 203 checks pass** — the extra 18 cover ORM soft deletes, attribute
+  casts and eager loading (`with()`).
+- **224 / 224 checks pass** — the extra 21 cover Gates/Policies and API
+  resources.
+- **248 / 248 checks pass** — the extra 24 cover Carbon dates, localization
+  and the cron-shaped scheduler.
+- **270 / 270 checks pass** (current) — the extra 22 cover notifications over
+  both the mail and database channels (routing, lazy table creation, unread /
+  markAsRead, and the no-transport refusals).
 - `sha256('berry')` is byte-identical to Python `hashlib` output; `sha256('abc')`
   matches the FIPS-180 vector. SHA-256 is implemented in the C core, not JS.
 - `Cache.forget`, `Model.update` (returns affected-row count), middleware
@@ -201,6 +244,14 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   to a Laravel bcrypt table. Do not ship it for a password column in production
   without swapping in a real KDF.
 - **SQLite-only** driver. The native core speaks one database dialect.
+- **`Schedule` is a matching + dispatch library, not a daemon.** mbjs has no
+  tick loop / timer, so nothing fires a scheduled event by itself; drive it
+  with an external loop (a cron job, `mochilara.js serve`, a shell `while`).
+- **Notifications need a transport and a database to actually go out.** With
+  neither, `send()` reports `{sent: false, reason: 'no_mail_transport' /
+  'no_database'}` per channel instead of pretending success. The database
+  channel creates its table lazily; an existing `notifications` table is
+  reused as-is.
 - **Mail has no SMTP transport** — the default transport writes to a log
   channel. Inject a real transport via `transport(send)` if you need to send.
 - **mbjs has no `process.argv`** — the Artisan CLI reads `MOCHILARA_ARGS`

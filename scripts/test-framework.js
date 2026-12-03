@@ -59,6 +59,8 @@ import {
   Translator,
   Schedule,
   cronMatches,
+  Notification,
+  NotificationDispatcher,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -657,6 +659,105 @@ section('carbon dates, localization, scheduler');
 }
 
 /* ------------------------------------------------------------------ */
+section('notifications (mail + database channels)');
+
+{
+  // Mail transport captures envelopes in memory — no disk write, no network.
+  const outbox = [];
+  // Mailable surfaces its envelope through build(); subject()/withData() return the object.
+  const mail = { send: (m, recipients) => {
+    outbox.push(m.build());
+    return { sent: true, id: 'msg_1' };
+  } };
+
+  const db = new Database(':memory:');
+  db.exec('create table users(id integer primary key, name text, email text, slack text)');
+
+  class WSub extends Model {
+    static get table() { return 'users'; }
+    routeNotificationFor(channel) {
+      if (channel === 'mail') return this.email;
+      return null;
+    }
+  }
+  WSub.setDatabase(db);
+  const subscriber = WSub.create({ name: 'Berry', email: 'berry@example.test', slack: null });
+
+  class InvoicePaid extends Notification {
+    via() { return ['mail', 'database']; }
+    toMail() { return { subject: 'Invoice paid', data: { invoice: 7, amount: 120 } }; }
+    toDatabase() { return { invoice: 7, amount: 120 }; }
+  }
+
+  const dispatcher = new NotificationDispatcher({ mail, database: db });
+  const results = await dispatcher.send(subscriber, new InvoicePaid());
+
+  check('via() drove both channels', results.length === 2, String(results.length));
+  check('mail channel sent', results[0].channel === 'mail' && results[0].sent === true, JSON.stringify(results[0]));
+  const mailRoute = (m) => (m && m.routeNotificationFor ? m.routeNotificationFor('mail') : null);
+  check('mail routed to the notifiable', results[0].to === mailRoute(subscriber), String(results[0].to));
+  const env = outbox[0] || {};
+  check('mail envelope captured', outbox.length === 1 && env.subject === 'Invoice paid',
+    'count=' + outbox.length + ' subject=' + String(env.subject));
+  check('mail envelope carried the payload', env.data !== undefined && env.data.invoice === 7, JSON.stringify(env.data));
+  check('database channel inserted', results[1].channel === 'database' && results[1].sent === true, true);
+
+  const unread = dispatcher.unread(subscriber);
+  check('unread count', unread.length === 1, String(unread.length));
+  check('unread data parsed back to JSON', unread[0].data.amount === 120, String(unread[0].data.amount));
+  check('unread type is the class name', unread[0].type === 'InvoicePaid', String(unread[0].type));
+  check('unread is unread', unread[0].read_at === null, String(unread[0].read_at));
+  const markedCount = dispatcher.markAsRead(results[1].id);
+  check('markAsRead affected rows', markedCount === 1, String(markedCount));
+  const unreadAfter = dispatcher.unread(subscriber).length;
+  check('unread after read', unreadAfter === 0, String(unreadAfter));
+
+  // A mail-only routing path and an unroutable channel both report honestly.
+  class WelcomeMail extends Notification {
+    via() { return ['mail']; }
+    toMail() { return { subject: 'Welcome', data: {} }; }
+  }
+  const only = await dispatcher.send(subscriber, new WelcomeMail());
+  check('mail-only notification', only.length === 1 && only[0].sent === true, JSON.stringify(only));
+
+  class SlackOnly extends Notification {
+    via() { return ['slack']; }
+    toSlack() { return { text: 'hi' }; }
+  }
+  const slack = await dispatcher.send(subscriber, new SlackOnly());
+  check('unknown channel reported', slack[0].channel === 'slack' && slack[0].sent === false, JSON.stringify(slack[0]));
+  check('unknown channel carries a reason', slack[0].reason === 'unknown_channel', String(slack[0].reason));
+
+  // No transport + no database → the dispatcher refuses instead of pretending.
+  const bare = new NotificationDispatcher();
+  const bareResults = await bare.send(subscriber, new InvoicePaid());
+  check('no mail transport reported', bareResults[0].sent === false && bareResults[0].reason === 'no_mail_transport', true);
+  check('no database reported', bareResults[1].sent === false && bareResults[1].reason === 'no_database', true);
+  check('bare unread is empty', bare.unread(subscriber).length === 0, String(bare.unread(subscriber).length));
+  check('bare markAsRead is 0', bare.markAsRead('ntf_x') === 0, String(bare.markAsRead('ntf_x')));
+
+  // The notifications table is created lazily, Laravel-style.
+  const lazy = new Database(':memory:');
+  lazy.exec('create table users(id integer primary key, name text, email text)');
+  class LUser extends Model {
+    static get table() { return 'users'; }
+    routeNotificationFor(channel) { return this.email; }
+  }
+  LUser.setDatabase(lazy);
+  const lazyUser = LUser.create({ name: 'Lazy', email: 'lazy@example.test' });
+  const lazyDispatcher = new NotificationDispatcher({ database: lazy });
+  const tableCheck = lazy.query(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='notifications'`
+  );
+  check('notifications table auto-created', tableCheck.length === 1, String(tableCheck.length));
+  await lazyDispatcher.send(lazyUser, new InvoicePaid());
+  const lazyUnread = lazyDispatcher.unread(lazyUser);
+  check('lazy-table insert readable', lazyUnread.length === 1,
+    'len=' + lazyUnread.length + ' rows=' + JSON.stringify(lazy.query('SELECT type, notifiable_id, data FROM notifications')));
+  check('lazy id namespaced', lazyUnread[0] !== undefined && String(lazyUnread[0].id).indexOf('ntf_') === 0,
+    String(lazyUnread[0] && lazyUnread[0].id));
+}
+
 section('view engine');
 /* ------------------------------------------------------------------ */
 {
