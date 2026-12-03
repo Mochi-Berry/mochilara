@@ -94,7 +94,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (715 checks)
+│  ├─ test-framework.js          the suite (722 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -367,7 +367,12 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **715 / 715 checks pass** (current) — the extra 50 cover Group E (English
+- **722 / 722 checks pass** (current) — the extra 7 over Group E's 50 also
+  pin `Str::uuid()` to the RFC-4122 v4 shape (version nibble `4`, variant
+  nibble in `8/9/a/b`, all 16 random bytes consumed, 300/300 shaped and unique)
+  and `Str::ulid()` to Crockford base32 (26 chars, shared 10-char time prefix,
+  unique 16-char entropy tail) — both drawn from the native `randomHex`.
+- **715 / 715 checks pass** — the 50 before that cover Group E (English
   inflector `Str::plural/singular`, `data_get`/`data_set`/`data_fill` with dot
   + wildcard traversal, the extra Collection fluents `when*`/`countBy`/`avg`/
   `median`/`mode`/`flip`/`collapse`, the paginator `paginationLinks()` HTML and

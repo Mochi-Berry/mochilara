@@ -2365,6 +2365,36 @@ section('group E: inflector, data_get/set/fill, collection fluents, paginator li
   }
 }
 
+/* ------------------------------------------------------------------ */
+section('group E: rfc-4122 uuids + crockford ulids from native entropy');
+/* ------------------------------------------------------------------ */
+{
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  let shaped = 0;
+  const seen = new Set();
+  for (let i = 0; i < 300; i++) {
+    const id = Str.uuid();
+    if (UUID_RE.test(id)) shaped++;
+    seen.add(id);
+  }
+  check('uuid shape 300/300', shaped === 300, 'shaped=' + shaped);
+  check('uuid uniqueness', seen.size === 300, String(seen.size));
+  check('uuid version nibble is 4', /^[0-9a-f]{8}-[0-9a-f]{4}-4/.test(Str.uuid()), Str.uuid());
+  check('uuid variant nibble in 8/9/a/b', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab]/.test(Str.uuid()), Str.uuid());
+
+  const ULID_RE = /^[0-9A-Z]{26}$/;
+  const ulids = [];
+  let ulShaped = 0;
+  for (let i = 0; i < 200; i++) {
+    const u = Str.ulid();
+    if (ULID_RE.test(u)) ulShaped++;
+    ulids.push(u);
+  }
+  check('ulid shape 200/200', ulShaped === 200, 'shaped=' + ulShaped);
+  check('ulid entropy tail unique', (() => { const s = new Set(); for (const u of ulids) s.add(u.slice(10)); return s.size === 200; })(), '');
+  check('ulid time prefix shared', (() => { const p = ulids[0].slice(0, 10); for (const u of ulids) if (u.slice(0, 10) !== p) return false; return true; })(), '');
+}
+
 section('live HTTP: subprocess server + native client');
 /* ------------------------------------------------------------------ */
 {
