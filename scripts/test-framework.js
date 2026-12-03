@@ -61,6 +61,12 @@ import {
   cronMatches,
   Notification,
   NotificationDispatcher,
+  StorageManager,
+  MemoryDriver,
+  LocalDriver,
+  NullDriver,
+  UploadedFile,
+  parseMultipart,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -756,6 +762,174 @@ section('notifications (mail + database channels)');
     'len=' + lazyUnread.length + ' rows=' + JSON.stringify(lazy.query('SELECT type, notifiable_id, data FROM notifications')));
   check('lazy id namespaced', lazyUnread[0] !== undefined && String(lazyUnread[0].id).indexOf('ntf_') === 0,
     String(lazyUnread[0] && lazyUnread[0].id));
+}
+
+section('storage (multi-driver filesystem)');
+
+{
+  /* ---- memory driver: the full behaviour ---- */
+  const mem = new MemoryDriver();
+  check('memory put', mem.put('docs/a.txt', 'hello') === true, String(mem.put('docs/a.txt', 'hello')))
+  check('memory get', mem.get('docs/a.txt') === 'hello', String(mem.get('docs/a.txt')))
+  check('memory exists', mem.exists('docs/a.txt') === true, String(mem.exists('docs/a.txt')))
+  check('memory exists is false when absent', mem.exists('docs/none.txt') === false, String(mem.exists('docs/none.txt')))
+  const appended = mem.append('docs/a.txt', ' world');
+  check('memory append', appended === true, String(appended))
+  check('memory appended', mem.get('docs/a.txt') === 'hello world', String(mem.get('docs/a.txt')))
+  const prepended = mem.prepend('docs/b.txt', 'B');
+  check('memory prepend', prepended === true, String(prepended))
+  check('memory size', mem.size('docs/a.txt') === 11, String(mem.size('docs/a.txt')))
+  check('memory size of a missing file', mem.size('docs/none.txt') === null, String(mem.size('docs/none.txt')))
+  check('memory lastModified is ISO', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(String(mem.lastModified('docs/a.txt'))), true);
+  const copied = mem.copy('docs/b.txt', 'docs/c.txt');
+  check('memory copy', copied === true, String(copied))
+  check('memory copy readback', mem.get('docs/c.txt') === 'B', String(mem.get('docs/c.txt')))
+  const moved = mem.move('docs/c.txt', 'docs/d.txt');
+  check('memory move', moved === true, String(moved))
+  check('memory move source gone', mem.exists('docs/c.txt') === false, String(mem.exists('docs/c.txt')))
+  check('memory makeDirectory', mem.makeDirectory('docs/img') === true, String(mem.makeDirectory('docs/img')))
+  check('memory files are immediate only', mem.files('').length === 0, String(mem.files('').length))
+  check('memory files in dir', mem.files('docs').indexOf('docs/a.txt') >= 0, true);
+  check('memory allFiles recurses', mem.allFiles('').indexOf('docs/a.txt') >= 0, true);
+  check('memory directories', mem.directories('docs').indexOf('docs/img') >= 0, true);
+  check('memory url', mem.url('x/y.txt') === '/x/y.txt', String(mem.url('x/y.txt')))
+  check('memory rejects traversal', mem.put('../escape.txt', 'x') === false, String(mem.put('../escape.txt', 'x')))
+  const deleted = mem.delete('docs/d.txt');
+  check('memory delete', deleted === true, String(deleted))
+  check('memory delete of a missing file is false', mem.delete('docs/d.txt') === false, String(mem.delete('docs/d.txt')))
+  const removedDir = mem.deleteDirectory('docs');
+  check('memory deleteDirectory', removedDir === true, String(removedDir))
+  check('memory deleteDirectory cleared files', mem.files('docs').length === 0, String(mem.files('docs').length))
+  check('memory capabilities advertise listing', mem.capabilities().list === true, String(mem.capabilities().list))
+
+  /* ---- manager + facade ---- */
+  const mgr = new StorageManager({ default: 'memory' });
+  check('manager default disk', mgr.disk() instanceof MemoryDriver, true);
+  mgr.put('m/a.txt', 'F');
+  check('facade put via default disk', mgr.get('m/a.txt') === 'F', String(mgr.get('m/a.txt')))
+  mgr.extend('custom', new MemoryDriver());
+  mgr.disk('custom').put('c.txt', 'C');
+  check('extend with a driver instance', mgr.disk('custom').get('c.txt') === 'C', String(mgr.disk('custom').get('c.txt')))
+  mgr.extend('cfgdisk', { driver: 'null' });
+  check('extend with a config object', mgr.disk('cfgdisk').put('x', 'y') === true, String(mgr.disk('cfgdisk').put('x', 'y')))
+
+  const local = new LocalDriver({ root: 'storage/test-framework', url: '/files' });
+  check('local put', local.put('notes/one.txt', 'first') === true, String(local.put('notes/one.txt', 'first')))
+  check('local get', local.get('notes/one.txt') === 'first', String(local.get('notes/one.txt')))
+  check('local exists', local.exists('notes/one.txt') === true, String(local.exists('notes/one.txt')))
+  check('local missing read is null', local.get('notes/none.txt') === null, String(local.get('notes/none.txt')))
+  // (no precondition check: the disk persists between runs, so 'absent' would depend on leftovers)
+  const nestedPut = local.put('notes/img/x.txt', 'deep');
+  check('local nested put', nestedPut === true, String(nestedPut))
+  const localAppended = local.append('notes/one.txt', '+more');
+  check('local append', localAppended === true, String(localAppended))
+  check('local appended', local.get('notes/one.txt') === 'first+more', String(local.get('notes/one.txt')))
+  check('local files (immediate)', local.files('notes').indexOf('notes/one.txt') >= 0, true);
+  check('local files do not recurse', local.files('notes').indexOf('notes/img/x.txt') === -1, String(local.files('notes').indexOf('notes/img/x.txt')))
+  check('local allFiles recurses', local.allFiles('').indexOf('notes/img/x.txt') >= 0, true);
+  check('local directories', local.directories('notes').indexOf('notes/img') >= 0, true);
+  check('local size from os.stat', local.size('notes/one.txt') === 10, String(local.size('notes/one.txt')))
+  check('local size of a missing file', local.size('notes/none.txt') === null, String(local.size('notes/none.txt')))
+  check('local lastModified from os.stat', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(String(local.lastModified('notes/one.txt'))), true);
+  check('local url config', local.url('notes/one.txt') === '/files/notes/one.txt', String(local.url('notes/one.txt')))
+  check('local rejects traversal', local.put('../escape.txt', 'x') === false, String(local.put('../escape.txt', 'x')))
+  const localDeleted = local.delete('notes/one.txt');
+  check('local delete', localDeleted === true, String(localDeleted))
+  check('local delete removed it', local.exists('notes/one.txt') === false, String(local.exists('notes/one.txt')))
+  check('local delete of a missing file is false', local.delete('notes/never.txt') === false, String(local.delete('notes/never.txt')))
+  const localMoved = local.move('notes/img/x.txt', 'notes/img/y.txt');
+  check('local move', localMoved === true, String(localMoved))
+  check('local move readback', local.get('notes/img/y.txt') === 'deep', String(local.get('notes/img/y.txt')))
+  check('local move listing follows', local.allFiles('').indexOf('notes/img/y.txt') >= 0, true);
+  const localCopied = local.copy('notes/img/y.txt', 'notes/three.txt');
+  check('local copy', localCopied === true, String(localCopied))
+  check('local copy readback', local.get('notes/three.txt') === 'deep', String(local.get('notes/three.txt')))
+  const localDirRemoved = local.deleteDirectory('notes/img');
+  check('local deleteDirectory removes files', localDirRemoved === true, String(localDirRemoved))
+  check('local deleteDirectory cleared the child', local.exists('notes/img/y.txt') === false, String(local.exists('notes/img/y.txt')))
+  check('local driver is native', local.capabilities().list === true, String(local.capabilities().list))
+
+  const nullDisk = new NullDriver();
+  const nullPut = nullDisk.put('x.txt', 'y');
+  check('null disk accepts writes', nullPut === true, String(nullPut))
+  check('null disk reads nothing', nullDisk.get('x.txt') === null, String(nullDisk.get('x.txt')))
+  check('null disk lists nothing', nullDisk.files('').length === 0, String(nullDisk.files('').length))
+
+  /* ---- uploaded files ---- */
+  const up = new UploadedFile({ name: 'avatar', filename: 'berry.PNG', type: 'image/png', content: 'PNGDATA' });
+  check('upload original name', up.getClientOriginalName() === 'berry.PNG', String(up.getClientOriginalName()))
+  check('upload extension lowercased', up.extension() === 'png', String(up.extension()))
+  check('upload mime type', up.mimeType() === 'image/png', String(up.mimeType()))
+  check('upload size', up.size() === 7, String(up.size()))
+  check('upload is valid', up.isValid() === true, String(up.isValid()))
+  const stored = String(up.store(mgr, 'avatars'));
+  check('upload store path shaped', /^avatars\/[0-9a-f]{20}\.png$/.test(stored), true);
+  const storedRead = mgr.get(stored);
+  check('upload store readback', storedRead === 'PNGDATA', String(storedRead))
+  const storeAsPath = up.storeAs(mgr, 'avatars/custom.png');
+  check('upload storeAs', storeAsPath === 'avatars/custom.png', String(storeAsPath))
+  check('upload storeAs readback', mgr.get('avatars/custom.png') === 'PNGDATA', String(mgr.get('avatars/custom.png')))
+  const faked = UploadedFile.fake({ name: 'doc', filename: 'a.txt', type: 'text/plain', content: 'body' });
+  check('fake upload mime', faked.mimeType() === 'text/plain', String(faked.mimeType()))
+  check('fake upload content', faked.content() === 'body', String(faked.content()))
+
+  // clean the local-disk artifacts so the tree stays tidy
+  local.deleteDirectory('notes');
+}
+
+section('multipart uploads (request.file)');
+
+{
+  const boundary = '----MochiLaraBoundary9x';
+  const body =
+    '--' + boundary + '\r\n' +
+    'Content-Disposition: form-data; name="title"\r\n\r\n' +
+    'Hello Berry\r\n' +
+    '--' + boundary + '\r\n' +
+    'Content-Disposition: form-data; name="evil"; filename="../../etc/passwd.txt"\r\n' +
+    'Content-Type: text/plain\r\n\r\n' +
+    'PASSWD\r\n' +
+    '--' + boundary + '\r\n' +
+    'Content-Disposition: form-data; name="avatar"; filename="pic.png"\r\n' +
+    'Content-Type: image/png\r\n\r\n' +
+    'PNGDATA\r\n' +
+    '--' + boundary + '--\r\n';
+
+  const parsed = parseMultipart(body, boundary);
+  check('multipart text fields', parsed.body.title === 'Hello Berry', String(parsed.body.title))
+  check('multipart file parts', Object.keys(parsed.files).length === 2, String(Object.keys(parsed.files).length))
+  check('multipart strips the path', parsed.files.evil.filename === 'passwd.txt', String(parsed.files.evil.filename))
+  check('multipart part content-type', parsed.files.avatar.type === 'image/png', String(parsed.files.avatar.type))
+  check('multipart file content', parsed.files.avatar.content === 'PNGDATA', String(parsed.files.avatar.content))
+
+  // quoted boundary tokens are accepted (RFC 7578 allows the quotes)
+  const quoted = parseMultipart(body, '"' + boundary + '"');
+  check('quoted boundary accepted', quoted.files.avatar.content === 'PNGDATA', String(quoted.files.avatar.content))
+
+  const raw =
+    'POST /upload HTTP/1.1\r\n' +
+    'Host: localhost\r\n' +
+    'Content-Type: multipart/form-data; boundary=' + boundary + '\r\n\r\n' + body;
+  const req = new Request(raw);
+  check('request.text field', req.input('title') === 'Hello Berry', String(req.input('title')))
+  check('request.files count', Object.keys(req.files).length === 2, String(Object.keys(req.files).length))
+  check('request.hasFile true', req.hasFile('avatar') === true, String(req.hasFile('avatar')))
+  check('request.hasFile false', req.hasFile('nope') === false, String(req.hasFile('nope')))
+  const uploaded = req.file('avatar');
+  check('request.file returns an UploadedFile', uploaded !== null && typeof uploaded.extension === 'function', true);
+  check('request.file filename', uploaded.getClientOriginalName() === 'pic.png', String(uploaded.getClientOriginalName()))
+  check('request.file mime', uploaded.mimeType() === 'image/png', String(uploaded.mimeType()))
+  check('request.file content', uploaded.content() === 'PNGDATA', String(uploaded.content()))
+  check('request.allFiles', Object.keys(req.allFiles()).length === 2, String(Object.keys(req.allFiles()).length))
+  check('request.input() is callable again', typeof req.input === 'function', String(typeof req.input))
+
+  // non-multipart bodies keep their old behaviour
+  const json = new Request('POST /x HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{"a":1}');
+  check('json body untouched', json.input('a') === 1, String(json.input('a')))
+  check('json request has no files', Object.keys(json.files).length === 0, String(Object.keys(json.files).length))
+  check('json request file() is null', json.file('a') === null, String(json.file('a')))
+  const noBoundary = new Request('POST /x HTTP/1.1\r\nContent-Type: multipart/form-data\r\n\r\n');
+  check('missing boundary is empty', Object.keys(noBoundary.files).length === 0, String(Object.keys(noBoundary.files).length))
 }
 
 section('view engine');

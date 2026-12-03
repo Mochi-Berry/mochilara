@@ -52,7 +52,8 @@ MochiLara/
 │     ├─ paginator.js            paginate() (Laravel paginator shape)
 │     ├─ rate-limiter.js         RateLimiter (hit/tooManyAttempts)
 │     ├─ cookie.js               CookieJar (signed cookies, verify)
-│     ├─ fs.js                   file helpers (append/ensureDir shimmed)
+│     ├─ fs.js                   file layer (os.remove/readdir/stat + append)
+│     ├─ storage.js              Storage facade + local/memory/null disks
 │     ├─ log.js                  Log + Channel (single/daily/stack/memory)
 │     ├─ mail.js                 Mail + Mailable (transport = log by default)
 │     ├─ queue.js                Queue (sync / database drivers)
@@ -199,6 +200,20 @@ same way (parity of form, not a port of PHP code):
   builder.
 - **`Artisan`** — command console. mbjs has **no `process.argv`**, so a real
   CLI reads `MOCHILARA_ARGS`:
+- **`Storage` / `StorageManager` + `LocalDriver` / `MemoryDriver` / `NullDriver`**
+  — Laravel-shaped disks (`Storage.disk('local')->put('a.txt', 'x')`,
+  `get` / `exists` / `append` / `copy` / `move` / `delete`, `files` (immediate)
+  / `allFiles` (recursive) / `directories`, `size` / `lastModified`, `url`).
+  The local disk is native: `os.remove` for delete, `os.readdir` for listing,
+  `os.stat` for size/mtime. `Storage.extend(name, driverOrConfig)` adds disks.
+- **`UploadedFile`** — `store()` / `storeAs()` / `extension()` / `mimeType()` /
+  `size()` / `isValid()` and `UploadedFile.fake()` for tests.
+- **Multipart uploads** — `Request` parses `multipart/form-data` (RFC 7578):
+  text fields land in `request.body` / `request.input()`, file parts in
+  `request.files`, with `request.file('avatar')` returning an `UploadedFile`,
+  plus `hasFile()` / `allFiles()`. Client filenames are reduced to their
+  basename (`../../etc/passwd` → `passwd`).
+
 
   ```
   MOCHILARA_ARGS="migrate --force" mbjs.exe bin/mochilara.js
@@ -230,6 +245,11 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **270 / 270 checks pass** (current) — the extra 22 cover notifications over
   both the mail and database channels (routing, lazy table creation, unread /
   markAsRead, and the no-transport refusals).
+- **361 / 361 checks pass** (current) — the extra 91 cover the multi-driver
+  storage facade (memory + local disks: put/get/append/copy/move/delete/
+  listing/size/mtime), `UploadedFile` (extension/mime/store/storeAs/fake) and
+  multipart uploads (RFC 7578 parsing, `request.file()`, path-stripping of
+  client filenames).
 - `sha256('berry')` is byte-identical to Python `hashlib` output; `sha256('abc')`
   matches the FIPS-180 vector. SHA-256 is implemented in the C core, not JS.
 - `Cache.forget`, `Model.update` (returns affected-row count), middleware
@@ -257,9 +277,20 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **mbjs has no `process.argv`** — the Artisan CLI reads `MOCHILARA_ARGS`
   (`bin/mochilara.js`). In-process you can pass the argv array to `handle()`
   directly.
-- **`mbjs:std` has no `append`/`mkdir`** — `fs.appendFile` is read+write and
-  `fs.ensureDir` shells out to the platform `mkdir` (both documented in
-  `fs.js`).
+- **`mbjs:std` has no `append`** — `fs.appendFile` is read+write, and
+  `mbjs:os.mkdir` makes a single level per call, so `fs.ensureDir` walks the
+  segments (verified against `os.stat`) and falls back to the platform `mkdir`.
+  `mbjs:os` *does* provide `remove` / `rename` / `readdir` / `stat`, which the
+  storage layer is built on — see `fs.js`.
+- **`os.write` needs an `ArrayBuffer`, not a string**, so every MochiLara IO
+  path is text. A multipart file body arrives as text too: binary payloads must
+  be encoded by the client before upload.
+- **`LocalDriver.deleteDirectory()` removes files but cannot remove the
+  directories** — mbjs has no rmdir, and `os.remove` cannot rmdir on Windows.
+  It reports file removal only instead of claiming a cleared tree.
+- **The multipart `boundary` token is case-sensitive** — it must be read from
+  the raw `Content-Type`, never from a lowercased copy (that bug is fixed in
+  `http.js` and covered by the suite).
 - **Blade `@php` reads/writes the base scope** — loop locals set by
   `@foreach` are not visible inside a `@php` block (documented in `blade.js`).
 - **mbjs has no `__callStatic`** (verified) — so `Model::active()` is
