@@ -67,6 +67,9 @@ MochiLara/
 │     ├─ defer.js                 defer() / once() helpers + drain after response
 │     ├─ numbers.js               Number:: format/currency/fileSize/ordinal/forHumans
 │     ├─ rules.js                 Rule object for validation (unique/exists/custom)
+│     ├─ jobs.js                  Job base + dispatch()/dispatchSync()/dispatchLater()
+│     ├─ passwords.js             password reset broker (Laravel's `Password`)
+│     ├─ generators.js            Artisan `make:model|controller|request|…` stubs
 │     ├─ storage.js              Storage facade + local/memory/null disks + registerDriver
 │     ├─ storage-s3.js           S3 disk: SigV4 signing, REST ops, presigned URLs
 │     ├─ log.js                  Log + Channel (single/daily/stack/memory)
@@ -88,7 +91,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (619 checks)
+│  ├─ test-framework.js          the suite (665 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -291,6 +294,32 @@ same way (parity of form, not a port of PHP code):
 - **`Model::upsert` + `Model::chunk`** — `User.upsert(rows, 'email', ['name'])`
   → `{inserted, updated}` (one find+update/create per row — no SQL
   `ON CONFLICT`); `User.chunk(200, (models) => …)` pages hydrated models.
+- **Job dispatch** — `class SendReport extends Job { handle(payload) { … } }` then
+  `SendReport.dispatch({ id: 7 })` or `dispatch(SendReport, { id: 7 })`. The
+  default queue is the `sync` driver (inline execution — the honest default
+  for a runtime without a persistent worker), failures land in the queue's
+  `failed` list and call the job's `failed(error, payload)`. `setQueue()`
+  swaps the target, `dispatchLater(seconds, Job, payload)` queues with a
+  delay.
+- **`Password` broker** — `Password.broker({ database, expire })` gives
+  `sendResetLink({ email })` → `passwords.sent`, `tokenExists`, `reset({
+  email, token, password, password_confirmation })` → `passwords.reset`,
+  plus `passwords.user|token|password|mismatch|throttled` statuses. Tokens are
+  64-hex; only their SHA-256 is stored; they expire and are consumed on a
+  successful reset. The mail notifier is pluggable and defaults to a no-op,
+  so nothing is sent unless the app wires one.
+- **More Blade directives** — `@isset/@empty`, `@auth/@guest … @endauth/@endguest`,
+  `@can('update', $post) … @elsecan … @endcan` and `@cannot`, `@json($data)`
+  (HTML-escaped JSON, as in Laravel), `@push/@prepend/@endpush/@stack`, and
+  `@once('id') … @endonce` (the body renders once per render). `@can`/`@auth`
+  resolve through `new Blade({ helpers })`; without one, `@auth` falls back to
+  a `user` key being present.
+- **Route model binding** — `app.model('post', Post)` makes `{post}` in a
+  route resolve to the row before the handler runs; a missing model is a 404.
+- **Artisan generators** — `registerMakeCommands(artisan, { basePath })` adds
+  `make:model|controller|request|middleware|event|job|seeder|factory|migration`
+  that write the Laravel-shaped stub files and refuse to overwrite an
+  existing file.
 - **`apiResource()`** — `app.apiResource('/posts', PostController,
   {only, except, names, api, parameter})`, registering index/show/store/update/
   destroy with Laravel's names (`posts.show`) and `{post}` as the route
@@ -335,7 +364,10 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **619 / 619 checks pass** (current) — the extra 115 cover Group B (feature
+- **665 / 665 checks pass** (current) — the extra 46 cover Group D (job
+  dispatch, the password broker, the new Blade directives, route model
+  binding, Artisan generators).
+- **619 / 619 checks pass** — the extra 115 before that cover Group B (feature
   flags, Scout search, Socialite, MCP, testing helpers) and Group C (Context,
   defer/once, Number, Rule, Model upsert/chunk).
 - **504 / 504 checks pass** — the extra 79 before that cover Group A: the global
@@ -384,7 +416,17 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **The MCP server is a JSON-RPC endpoint, not a stdio transport.** There is
   no `--stdio` mode; `mcpRoute()` mounts it on an HTTP route (the same shape
   as `Mcp::web('/mcp')`).
-- **Group B/C close the visible JS-side Laravel 12 gaps, not the C-side ones.**
+- **The framework's IO layer is `std.open` + `puts` + `close`, not
+  `std.writeFile`.** In this build `std.writeFile` fails to `fopen` for
+  writing (`error opening … for writing`), so `fs.writeFile` opens a handle
+  and writes through it. `fs.exists()` reads live `os.stat` metadata instead
+  of `loadFile` — the module cache goes stale for a file written moments ago
+  in the same process.
+- **`std.popen` is avoided on purpose.** The core raises
+  `cannot set property 'errno' of null` from `popen` at teardown, which
+  kills a process mid-report, so `fs.ensureDir` walks `os.mkdir` segment by
+  segment with no shell fallback.
+- **Group B/C/D close the visible JS-side Laravel 12 gaps, not the C-side ones.**
   `helpers.js` / `urls.js` / `csrf.js` / `exceptions.js` are pure JS and need
   no core change; feature flags, search, OAuth2 and MCP still need their own
   modules (see below).

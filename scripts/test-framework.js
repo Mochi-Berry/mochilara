@@ -129,6 +129,19 @@ import {
   flushOnce,
   Numbers,
   Rule,
+  Blade,
+  Application,
+  Fs,
+  Job,
+  dispatch,
+  dispatchSync,
+  dispatchLater,
+  flushJobs,
+  getQueue,
+  PasswordBroker,
+  Password,
+  make,
+  registerMakeCommands,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -2091,6 +2104,140 @@ section('group C: context, defer/once, Number, Rule, model upsert/chunk');
   let gcRows = 0;
   User.chunk(2, (models) => { gcChunks++; gcRows += models.length; });
   check('model chunk pages', gcChunks === 2 && gcRows === 3, gcChunks + '/' + gcRows);
+}
+
+
+/* ------------------------------------------------------------------ */
+section('group D: jobs dispatch, password broker, blade directives, model binding, make: generators');
+/* ------------------------------------------------------------------ */
+{
+  // --- jobs / dispatch ---
+  let gdHandled = null;
+  class GdSendReport extends Job {
+    handle(payload) { gdHandled = payload; return 'done:' + payload.id; }
+  }
+  const gdRun = GdSendReport.dispatch({ id: 7 });
+  check('job dispatch runs handle', gdHandled !== null && gdHandled.id === 7, JSON.stringify(gdHandled));
+  check('job dispatch returns the result', gdRun && gdRun.failed === false && gdRun.result === 'done:7', JSON.stringify(gdRun));
+  gdHandled = null;
+  dispatch(GdSendReport, { id: 9 });
+  check('dispatch helper form', gdHandled !== null && gdHandled.id === 9, JSON.stringify(gdHandled));
+  let gdFailedError = null;
+  class GdBroken extends Job {
+    handle() { throw new Error('boom'); }
+    failed(error) { gdFailedError = error; }
+  }
+  const gdBroken = GdBroken.dispatch({});
+  check('failing job reports failed', gdBroken && gdBroken.failed === true, JSON.stringify(gdBroken));
+  check('failing job calls failed()', gdFailedError !== null && String(gdFailedError.message) === 'boom', String(gdFailedError && gdFailedError.message));
+  check('queue holds the job handler', getQueue().has('GdSendReport') === true, String(getQueue().has('GdSendReport')));
+  flushJobs();
+  check('flushJobs resets the registry', getQueue().has('GdSendReport') === false, '');
+
+  // --- password broker ---
+  const gdBrokerDb = new Database(':memory:');
+  gdBrokerDb.run('CREATE TABLE gd_users (id INTEGER PRIMARY KEY, email TEXT, name TEXT)');
+  gdBrokerDb.run("INSERT INTO gd_users (id, email, name) VALUES (1, 'reset@berry.test', 'Reset')");
+  let gdMail = null;
+  const gdBroker = new PasswordBroker({
+    database: gdBrokerDb, expire: 3600,
+    notifier: (payload) => { gdMail = payload; return true; },
+  });
+  const gdSent = gdBroker.sendResetLink({ email: 'reset@berry.test' });
+  check('sendResetLink returns passwords.sent', gdSent === 'passwords.sent', gdSent);
+  check('the notifier got a 64-hex token', gdMail !== null && gdMail.email === 'reset@berry.test' && gdMail.token.length === 64, String(gdMail && gdMail.token.length));
+  const gdToken = gdMail.token;
+  check('tokenExists accepts the token', gdBroker.tokenExists('reset@berry.test', gdToken) === true, '');
+  check('tokenExists rejects junk', gdBroker.tokenExists('reset@berry.test', 'deadbeef') === false, '');
+  const gdStored = gdBrokerDb.query('SELECT token_hash FROM password_reset_tokens');
+  check('only the sha-256 hash is stored', gdStored.length === 1 && gdStored[0].token_hash !== gdToken && gdStored[0].token_hash.length === 64, JSON.stringify(gdStored));
+  check('throttling blocks an immediate resend', gdBroker.sendResetLink({ email: 'reset@berry.test' }) === 'passwords.throttled', '');
+  check('reset rejects a bad token', gdBroker.reset({ email: 'reset@berry.test', token: 'nope', password: 'secret1234' }) === 'passwords.token', '');
+  check('reset rejects an empty password', gdBroker.reset({ email: 'reset@berry.test', token: gdToken, password: '' }) === 'passwords.password', '');
+  check('reset rejects a mismatched confirmation', gdBroker.reset({ email: 'reset@berry.test', token: gdToken, password: 'secret1234', password_confirmation: 'other' }) === 'passwords.mismatch', '');
+  check('reset succeeds with the real token', gdBroker.reset({ email: 'reset@berry.test', token: gdToken, password: 'secret1234' }) === 'passwords.reset', '');
+  check('the token is consumed after the reset', gdBroker.tokenExists('reset@berry.test', gdToken) === false, '');
+  check('Password.broker builds a broker', Password.broker({ database: gdBrokerDb }) instanceof PasswordBroker, '');
+
+  // --- blade directives ---
+  const gdBlade = new Blade();
+  check('@isset shows when present', gdBlade.render('@isset($name)yes@endisset', { name: 'berry' }) === 'yes', gdBlade.render('@isset($name)yes@endisset', { name: 'berry' }));
+  check('@isset hides when absent', gdBlade.render('@isset($name)yes@endisset', {}) === '', '');
+  check('@empty shows for a missing key', gdBlade.render('@empty($name)none@endempty', {}) === 'none', '');
+  check('@empty hides for a value', gdBlade.render('@empty($name)none@endempty', { name: 'x' }) === '', '');
+  check('@empty treats an empty array as empty', gdBlade.render('@empty($items)none@endempty', { items: [] }) === 'none', '');
+  check('@auth shows with a user', gdBlade.render('@auth admin @endauth', { user: { id: 1 } }) === ' admin ', gdBlade.render('@auth admin @endauth', { user: { id: 1 } }));
+  check('@auth hides without a user', gdBlade.render('@auth admin @endauth', {}) === '', '');
+  check('@guest inverts @auth', gdBlade.render('@guest guest @endguest', {}) === ' guest ', '');
+  check('@json escapes the JSON', gdBlade.render('@json($data)', { data: { a: 1 } }) === '{&quot;a&quot;:1}', gdBlade.render('@json($data)', { data: { a: 1 } }));
+  const gdCanBlade = new Blade({ helpers: { can: (ability, model) => ability === 'update' && !!model } });
+  check('@can allows when the helper says so', gdCanBlade.render("@can('update', $post)yes@endcan", { post: { id: 1 } }) === 'yes', gdCanBlade.render("@can('update', $post)yes@endcan", { post: { id: 1 } }));
+  check('@can denies otherwise', gdCanBlade.render("@can('delete', $post)yes@endcan", { post: { id: 1 } }) === '', '');
+  check('@cannot inverts', gdCanBlade.render("@cannot('delete', $post)yes@endcannot", { post: { id: 1 } }) === 'yes', '');
+  const gdElseTemplate = "@can('delete', $post)yes@elsecan no@endcan";
+  check('@elsecan takes the else branch', gdCanBlade.render(gdElseTemplate, { post: { id: 1 } }) === ' no', gdCanBlade.render(gdElseTemplate, { post: { id: 1 } }));
+  check('@push then @stack', gdBlade.render("@push('scripts')A@endpush@stack('scripts')", {}) === 'A', gdBlade.render("@push('scripts')A@endpush@stack('scripts')", {}));
+  check('@prepend places content first', gdBlade.render("@prepend('s')P@endprepend@push('s')Q@endpush@stack('s')", {}) === 'PQ', gdBlade.render("@prepend('s')P@endprepend@push('s')Q@endpush@stack('s')", {}));
+  const gdOnce = {};
+  check('@once renders its body a single time', gdBlade.render("@once('x')one@endonce@once('x')one@endonce", {}, { onceStore: gdOnce }) === 'one', gdBlade.render("@once('x')one@endonce@once('x')one@endonce", {}, { onceStore: gdOnce }));
+
+  // --- route model binding ---
+  const gdBindDb = new Database(':memory:');
+  gdBindDb.run('CREATE TABLE bound_posts (id INTEGER PRIMARY KEY, title TEXT)');
+  gdBindDb.run("INSERT INTO bound_posts (id, title) VALUES (5, 'Bound')");
+  class GdBoundPost extends Model {
+    static table = 'bound_posts';
+  }
+  GdBoundPost.database = gdBindDb;
+  Model.database = gdBindDb;
+  const gdApp = new Application();
+  GdBoundPost.setDatabase(gdBindDb);
+  gdApp.model('post', GdBoundPost);
+  gdApp.get('/posts/:post', (req, res) => {
+    res.json({ id: req.params.post.id, title: req.params.post.title });
+  });
+  function gdStub() {
+    const out = { status: 200, body: null, headers: {} };
+    const r = {
+      status: (c) => { out.status = c; return r; },
+      setHeader: (k, v) => { out.headers[k] = v; },
+      json: (b) => { out.body = b; return r; },
+      send: (b) => { out.body = b; return r; },
+      end: () => {},
+    };
+    r._out = out;
+    return r;
+  }
+  const gdFound = gdStub();
+  await gdApp.handle({ method: 'GET', path: '/posts/5', url: '/posts/5', query: {}, headers: {}, params: {} }, gdFound);
+  check('model binding resolves the row', gdFound._out.status === 200 && gdFound._out.body !== null && gdFound._out.body.title === 'Bound', JSON.stringify(gdFound._out.body));
+  const gdMissing = gdStub();
+  await gdApp.handle({ method: 'GET', path: '/posts/999', url: '/posts/999', query: {}, headers: {}, params: {} }, gdMissing);
+  check('model binding 404s a missing model', gdMissing._out.status === 404, String(gdMissing._out.status));
+
+  // --- make: generators ---
+  const gdBase = 'E:/MochiLara/.suite-gen';
+  const gdArtisan = new Artisan();
+  registerMakeCommands(gdArtisan, { basePath: gdBase });
+  const gdCmds = gdArtisan.commands().map((c) => c.name).join(',');
+  check('artisan registers make:model', gdCmds.indexOf('make:model') !== -1, gdCmds);
+  check('artisan registers make:migration', gdCmds.indexOf('make:migration') !== -1, '');
+  const gdModel = gdArtisan.call('make:model', ['Post']);
+  check('make:model writes the file', gdModel.status === 0 && Fs.exists(gdBase + '/models/Post.js'), JSON.stringify(gdModel.result));
+  const gdModelText = Fs.readFile(gdBase + '/models/Post.js');
+  check('the model stub declares its table', gdModelText !== null && gdModelText.indexOf("static table = 'posts'") !== -1, String(gdModelText && gdModelText.length));
+  const gdCtrl = gdArtisan.call('make:controller', ['PostController']);
+  const gdCtrlText = Fs.readFile(gdBase + '/http/controllers/PostController.js');
+  check('make:controller emits a resource controller', gdCtrl.status === 0 && gdCtrlText !== null && gdCtrlText.indexOf('store(req, res, params)') !== -1, '');
+  const gdMig = gdArtisan.call('make:migration', ['create_posts_table']);
+  const gdMigText = Fs.readFile(gdMig.result.file);
+  check('make:migration writes up/down', gdMig.status === 0 && gdMigText !== null && gdMigText.indexOf('export async function down') !== -1, '');
+  const gdAgain = gdArtisan.call('make:model', ['Post']);
+  check('make refuses to overwrite', gdAgain.result !== null && gdAgain.result.created === false, JSON.stringify(gdAgain.result));
+  const gdNoName = gdArtisan.call('make:model', []);
+  check('make without a name fails', gdNoName.status === 1, String(gdNoName.status));
+  const gdJob = gdArtisan.call('make:job', ['SendInvoice']);
+  check('make:job writes the file', gdJob.status === 0 && Fs.exists(gdBase + '/jobs/SendInvoice.js'), '');
 }
 
 /* ------------------------------------------------------------------ */
