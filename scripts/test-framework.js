@@ -42,6 +42,10 @@ import {
   Artisan,
   parseArgv,
   argsFromEnv,
+  Relation,
+  factory,
+  Factory,
+  Seeder,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -290,6 +294,75 @@ section('database: model');
   check('model where via db', typeof found.save === 'function', '');
   const byQuery = await db.table('posts').where('title', '=', 'edited').get();
   check('query sees model data', byQuery.length === 1, String(byQuery.length));
+
+  db.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('eloquent relations, scopes, accessors, factories');
+/* ------------------------------------------------------------------ */
+{
+  const db = new Database(':memory:');
+  db.exec('create table users(id integer primary key, name text, email text, active integer default 1)');
+  db.exec('create table posts(id integer primary key, user_id integer, title text, views integer default 0)');
+  db.exec('create table tags(id integer primary key, label text)');
+  db.exec('create table post_tag(post_id integer, tag_id integer)');
+
+  class User extends Model {
+    posts() { return this.hasMany(Post); }
+    getFullNameAttribute() { return (this.name || '') + ' <' + (this.email || '') + '>'; }
+    setPasswordAttribute(v) { this.password_plain = 'hash:' + v; }
+  }
+  class Post extends Model {
+    tags() { return this.belongsToMany(Tag, 'post_tag', 'post_id', 'tag_id'); }
+  }
+  class Tag extends Model {}
+  for (const cls of [User, Post, Tag]) cls.setDatabase(db);
+
+  const u = User.create({ name: 'myana', email: 'a@b.c', active: 1 });
+  User.create({ name: 'shika', email: 'd@e.f', active: 0 });
+  check('rel create id', u.id >= 1, String(u.id));
+
+  const p1 = u.posts().create({ title: 'first', views: 10 });
+  u.posts().create({ title: 'second', views: 5 });
+  check('rel create FK injected', p1.user_id === u.id, String(p1.user_id));
+  check('hasMany get', u.posts().get().length === 2, String(u.posts().get().length));
+  check('hasMany hydrated', u.posts().get()[0] instanceof Post, '');
+  check('hasMany chained where', u.posts().where('views', '>', 6).count() === 1, String(u.posts().where('views', '>', 6).count()));
+  check('belongsTo resolves', Post.find(p1.id).belongsTo(User).first().name === 'myana', '');
+
+  check('accessor via getAttribute', u.getAttribute('full_name') === 'myana <a@b.c>', u.getAttribute('full_name'));
+  const m = new User();
+  m.setAttribute('password', 'secret');
+  check('mutator applied', m.password_plain === 'hash:secret', String(m.password_plain));
+
+  User.scope('active', (q) => q.where('active', 1));
+  check('scope count', User.scope('active').count() === 1, String(User.scope('active').count()));
+  check('scope chained', User.scope('active').where('name', '=', 'x').get().length === 0, '');
+
+  check('findOrFail ok', User.findOrFail(u.id).name === 'myana', '');
+  check('findOrFail throws', (() => { try { User.findOrFail(999); return false; } catch { return true; } })(), '');
+  const foc = User.firstOrCreate({ name: 'newguy', email: 'x@y.z' });
+  check('firstOrCreate creates', foc.id >= 1 && foc.name === 'newguy', String(foc.name));
+  check('firstOrCreate reuses', User.firstOrCreate({ name: 'newguy' }, { email: 'x@y.z' }).id === foc.id, '');
+
+  const tag = Tag.create({ label: 'js' });
+  const tagged = Post.create({ title: 'has tags', views: 1 });
+  db.run('insert into post_tag (post_id, tag_id) values (?, ?)', [tagged.id, tag.id]);
+  check('belongsToMany count', Post.find(tagged.id).tags().length === 1, String(Post.find(tagged.id).tags().length));
+  check('belongsToMany hydrated', Post.find(tagged.id).tags()[0] instanceof Tag, '');
+
+  // Factory
+  const made = factory(User, () => ({ name: 'Berry', email: 'berry@x.y', active: 1 })).create();
+  check('factory create', made.id >= 1 && made.name === 'Berry', String(made.name));
+  const many = factory(User, () => ({ name: 'Batch', email: 'b@x.y', active: 0 })).count(3).create();
+  check('factory count', many.length === 3, String(many.length));
+  const overridden = factory(User, () => ({ name: 'Base', email: 'base@x.y', active: 1 })).create({ name: 'Override' });
+  check('factory override wins', overridden.name === 'Override', String(overridden.name));
+  const st = factory(User, () => ({ name: 'Admin', email: 'a@x.y', active: 0 }))
+    .state('admin', (attrs) => Object.assign({}, attrs, { active: 1 }));
+  st.using('admin');
+  check('factory state', st.create().active === 1, String(st.create().active));
 
   db.close();
 }

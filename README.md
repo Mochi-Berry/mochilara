@@ -135,6 +135,14 @@ same way (parity of form, not a port of PHP code):
 - **`Str` / `str()`** — snake, camel, kebab, slug, title, after, before,
   contains, startsWith, endsWith, limit, words, mask, random (CSPRNG), uuid,
   ulid, ... plus the fluent `Stringable`.
+- **`Model` (Eloquent-shaped)** — `hasMany` / `belongsTo` / `hasOne` /
+  `belongsToMany` relations (hydrated, FK auto-injected on `create`),
+  local scopes via `Model.scope('name')`, accessors/mutators
+  (`getXAttribute`/`setXAttribute`), plus `findOrFail`, `firstWhere`,
+  `firstOrCreate`, `updateOrCreate`. Relations chain (`where`, `orderBy`,
+  `limit`) and stay bound.
+- **`factory()` / `Factory` / `Seeder`** — database factories (`count`,
+  `state`, `create`) and a `Seeder` base class.
 - **`paginate()`** — Laravel paginator shape (`data`, `total`, `last_page`,
   `current_page`, `has_more_pages`, ...).
 - **`RateLimiter`** — `hit` / `tooManyAttempts` / `remaining` with sliding
@@ -168,6 +176,8 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **157 / 157 checks pass** in ~5 s, including a real subprocess HTTP server
   exercised over Winsock2 by the native client, a Blade layout rendered via
   `@extends`, and a sync Queue job executed inline.
+- **177 / 177 checks pass** (current) — the extra 20 cover Eloquent relations,
+  scopes, accessors/mutators, and factories.
 - `sha256('berry')` is byte-identical to Python `hashlib` output; `sha256('abc')`
   matches the FIPS-180 vector. SHA-256 is implemented in the C core, not JS.
 - `Cache.forget`, `Model.update` (returns affected-row count), middleware
@@ -192,6 +202,13 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   `fs.js`).
 - **Blade `@php` reads/writes the base scope** — loop locals set by
   `@foreach` are not visible inside a `@php` block (documented in `blade.js`).
+- **mbjs has no `__callStatic`** (verified) — so `Model::active()` is
+  impossible; use `Model.scope('active')` instead. This is a documented limit.
+  Proxy, `Object.defineProperty` getters, class getters and static getters all
+  work, so accessors/mutators and scopes are real.
+- **`belongsToMany` runs two queries** (pivot rows, then related rows) because
+  the QueryBuilder has no JOIN; the pivot table is only used to collect ids.
+  Documented limit — fine for small/medium result sets.
 - **mbjs quirks** encoded in the code, so they are not surprises:
   - `new X().method()` (chaining on a `new` expression) throws "not a function";
     build objects in separate statements (see `schema.js`).
