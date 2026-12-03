@@ -73,6 +73,7 @@ MochiLara/
 │     ├─ inflect.js               English pluralize/singularize (Str::plural)
 │     ├─ vite.js                   Vite facade (Laravel build manifest)
 │     ├─ prunable.js               Prunable trait (Model::prune / prunable())
+│     ├─ sessions.js               session drivers: array / file / database + manager
 │     ├─ storage.js              Storage facade + local/memory/null disks + registerDriver
 │     ├─ storage-s3.js           S3 disk: SigV4 signing, REST ops, presigned URLs
 │     ├─ log.js                  Log + Channel (single/daily/stack/memory)
@@ -94,7 +95,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (722 checks)
+│  ├─ test-framework.js          the suite (747 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -367,7 +368,14 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **722 / 722 checks pass** (current) — the extra 7 over Group E's 50 also
+- **747 / 747 checks pass** (current) — the extra 25 cover Group F, Laravel's
+  session drivers as swappable stores: an in-process `array` driver, a `file`
+  driver (one JSON file per session id, garbage-collected by `expires`), and a
+  `database` driver over a `sessions` table.  All three are reached through
+  `SessionManager` (`driver()`/`extend()`/`setDefault()`) and a shared
+  `session()` facade, with `Session::invalidate()` adding the id rotation that
+  `flush()`/`destroy()` do not.
+- **722 / 722 checks pass** — the 7 before that over Group E's 50 also
   pin `Str::uuid()` to the RFC-4122 v4 shape (version nibble `4`, variant
   nibble in `8/9/a/b`, all 16 random bytes consumed, 300/300 shaped and unique)
   and `Str::ulid()` to Crockford base32 (26 chars, shared 10-char time prefix,
@@ -431,7 +439,20 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **The MCP server is a JSON-RPC endpoint, not a stdio transport.** There is
   no `--stdio` mode; `mcpRoute()` mounts it on an HTTP route (the same shape
   as `Mcp::web('/mcp')`).
-- **The framework's IO layer is `std.open` + `puts` + `close`, not
+- **Session drivers: `array`, `file`, `database` only.** Laravel's `cookie`
+  driver is out of scope (it needs the response pipeline to carry signed data),
+  and `memcached`/`redis` need native drivers this runtime does not have.
+- **`Session::invalidate()` is the only operation that rotates the id.**
+  `flush()` and `destroy()` both delete the stored entry but keep the id, so a
+  caller holding the cookie still lands on the same (now empty) session;
+  `invalidate()` deletes the row and mints a new id.  `forget(key)` clears
+  *keys* and is deliberately a different method — an earlier draft of
+  `invalidate()` was named `forget()` and silently shadowed it.
+- **A driver's `gc()` counts differ by backend.** The `file` driver counts the
+  files it removed; the `database` driver returns `changes()` read *after* the
+  DELETE.  Reading `changes()` before and subtracting yields 0, because it
+  reflects the last statement.
+- **The IO layer is `std.open` + `puts` + `close`, not
   `std.writeFile`.** In this build `std.writeFile` fails to `fopen` for
   writing (`error opening … for writing`), so `fs.writeFile` opens a handle
   and writes through it. `fs.exists()` reads live `os.stat` metadata instead

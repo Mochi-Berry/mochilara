@@ -156,6 +156,13 @@ import {
   paginationLinks,
   cursorPaginate,
   cursorPosition,
+  SessionManager,
+  ArraySessionDriver,
+  FileSessionDriver,
+  DatabaseSessionDriver,
+  sessionManager,
+  registerSessionDriver,
+  session as facadeSession,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -2392,8 +2399,97 @@ section('group E: rfc-4122 uuids + crockford ulids from native entropy');
   }
   check('ulid shape 200/200', ulShaped === 200, 'shaped=' + ulShaped);
   check('ulid entropy tail unique', (() => { const s = new Set(); for (const u of ulids) s.add(u.slice(10)); return s.size === 200; })(), '');
-  check('ulid time prefix shared', (() => { const p = ulids[0].slice(0, 10); for (const u of ulids) if (u.slice(0, 10) !== p) return false; return true; })(), '');
+  // ULID time prefixes are ordered, not identical: a 200-id batch legitimately
+  // spans millisecond boundaries, so requiring an equal prefix flakes.
+  check('ulid time prefix is monotonic', (() => { let prev = ''; let ok = true; for (const u of ulids) { const p = u.slice(0, 10); if (p < prev) ok = false; prev = p; } return ok; })(), ulids[0].slice(0, 10) + '..' + ulids[199].slice(0, 10));
 }
+
+/* ------------------------------------------------------------------ */
+section('group F: session drivers (array / file / database) + manager');
+/* ------------------------------------------------------------------ */
+{
+  const sessDir = '.suite-gen/sessions';
+  Fs.ensureDir(sessDir);
+  for (const n of Fs.readDir(sessDir)) Fs.removeFile(sessDir + '/' + n);
+
+  /* ---- array driver ---- */
+  {
+    const m1 = new SessionManager({ driver: 'array', secret: 'k1' });
+    const a1 = m1.session();
+    a1.put('user', 7);
+    a1.flash('note', 'hi');
+    check('array put/get', a1.get('user') === 7, String(a1.get('user')));
+    check('array flash in the same request', a1.get('note') === 'hi', String(a1.get('note')));
+    const a2 = m1.session(null, a1.cookieValue());
+    check('array second request shares the store', a2.get('user') === 7, String(a2.get('user')));
+    const oldId = a1.id;
+    a1.invalidate();
+    check('array invalidate deletes the old row', !m1.driver().exists(oldId), String(m1.driver().exists(oldId)));
+    check('array invalidate rotates the id', a1.id !== oldId, a1.id + '/' + oldId);
+    a1.put('again', 1);
+    check('array new session writes to the new id', a1.get('again') === 1 && m1.driver().exists(a1.id), '');
+  }
+
+  /* ---- file driver ---- */
+  {
+    const m2 = new SessionManager({ driver: 'file', secret: 'k2', directory: sessDir });
+    const f1 = m2.session();
+    f1.put('cart', ['a', 'b']);
+    check('file put/get in the same process', f1.get('cart').length === 2, JSON.stringify(f1.get('cart')));
+    check('file store row exists on disk', m2.driver().exists(f1.id), String(m2.driver().exists(f1.id)));
+    const m3 = new SessionManager({ driver: 'file', secret: 'k2', directory: sessDir });
+    const f2 = m3.session(null, f1.cookieValue());
+    check('file persists across managers', f2.get('cart').length === 2, JSON.stringify(f2.get('cart')));
+    check('file cookie round trip resolves the id', f2.id === f1.id, f2.id + '/' + f1.id);
+    m2.driver().set('gone', { data: {}, expires: Date.now() - 5000 });
+    const removed = m2.driver().gc(0);
+    check('file gc removes expired entries', removed >= 1 && !m2.driver().exists('gone'), 'removed=' + removed);
+    Fs.writeFile(sessDir + '/broken.json', '{"data":{"x"');
+    check('file truncated entry reads as unknown', m2.driver().get('broken') === null, String(m2.driver().get('broken')));
+  }
+
+  /* ---- database driver ---- */
+  {
+    const sdb = new Database(':memory:');
+    const m4 = new SessionManager({ driver: 'database', secret: 'k4', database: sdb });
+    const d1 = m4.session();
+    d1.put('count', 3);
+    check('database put/get', d1.get('count') === 3, String(d1.get('count')));
+    check('database row exists', m4.driver().exists(d1.id), String(m4.driver().exists(d1.id)));
+    const m5 = new SessionManager({ driver: 'database', secret: 'k4', database: sdb });
+    const d2 = m5.session(null, d1.cookieValue());
+    check('database persists across managers', d2.get('count') === 3, String(d2.get('count')));
+    m4.driver().set('old', { data: {}, expires: Date.now() - 5000 });
+    const removed = m4.driver().gc(0);
+    check('database gc removes expired and keeps live', removed >= 1 && !m4.driver().exists('old') && m4.driver().exists(d1.id), 'removed=' + removed);
+    const oldDbId = d1.id;
+    d1.invalidate();
+    check('database invalidate deletes the row', !m4.driver().exists(oldDbId), '');
+    check('database invalidate rotates the id', d1.id !== oldDbId, '');
+    sdb.close();
+  }
+
+  /* ---- manager plumbing ---- */
+  {
+    let threw = false;
+    try { new SessionManager({ driver: 'nope' }).driver(); } catch { threw = true; }
+    check('unknown session driver throws', threw, '');
+    const m6 = new SessionManager({ driver: 'array', secret: 'k6' });
+    m6.extend('memory2', () => new ArraySessionDriver());
+    check('extend registers a custom driver', m6.driver('memory2') instanceof ArraySessionDriver, '');
+    m6.setDefault('memory2');
+    check('setDefault switches the default driver', m6.session() instanceof Session, '');
+    const shared = sessionManager({ driver: 'array', secret: 'kf' });
+    check('facade manager is a singleton', shared === sessionManager(), '');
+    const fs1 = facadeSession();
+    fs1.put('facade', 1);
+    check('facade session persists across requests', facadeSession(null, fs1.cookieValue()).get('facade') === 1, '');
+    check('facade session without a cookie is fresh', facadeSession().get('facade') === undefined, '');
+    registerSessionDriver('array2', () => new ArraySessionDriver());
+    check('registerSessionDriver extends the singleton', shared.driver('array2') instanceof ArraySessionDriver, '');
+  }
+}
+
 
 section('live HTTP: subprocess server + native client');
 /* ------------------------------------------------------------------ */
