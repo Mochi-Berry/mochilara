@@ -53,7 +53,9 @@ MochiLara/
 │     ├─ rate-limiter.js         RateLimiter (hit/tooManyAttempts)
 │     ├─ cookie.js               CookieJar (signed cookies, verify)
 │     ├─ fs.js                   file layer (os.remove/readdir/stat + append)
-│     ├─ storage.js              Storage facade + local/memory/null disks
+│     ├─ js-crypto.js            pure-JS SHA-256 + HMAC-SHA256 (byte keys)
+│     ├─ storage.js              Storage facade + local/memory/null disks + registerDriver
+│     ├─ storage-s3.js           S3 disk: SigV4 signing, REST ops, presigned URLs
 │     ├─ log.js                  Log + Channel (single/daily/stack/memory)
 │     ├─ mail.js                 Mail + Mailable (transport = log by default)
 │     ├─ queue.js                Queue (sync / database drivers)
@@ -73,8 +75,9 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (270 checks)
-│  └─ server-under-test.js       live integration server
+│  ├─ test-framework.js          the suite (425 checks)
+│  ├─ server-under-test.js       live integration server (port 18723)
+│  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
 ```
 
@@ -245,7 +248,19 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **270 / 270 checks pass** (current) — the extra 22 cover notifications over
   both the mail and database channels (routing, lazy table creation, unread /
   markAsRead, and the no-transport refusals).
-- **361 / 361 checks pass** (current) — the extra 91 cover the multi-driver
+- **373 / 373 checks pass** — the extra 12 cover storage visibility
+  (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
+- **425 / 425 checks pass** (current) — the extra 52 cover the S3 disk: the two
+  worked SigV4 examples from the AWS docs reproduced byte for byte (canonical
+  request, string-to-sign hash, signature, `Authorization` header), an
+  independent ListObjectsV2 canonical-request vector, the pure-JS SHA-256/HMAC
+  (FIPS + RFC 4231 vectors and byte-identical digests against Node's `crypto`),
+  plus a live round trip against `scripts/mock-s3.js` — put/get/exists/delete,
+  listing and CommonPrefixes, copy/move, HEAD/GET metadata, ACL read/write,
+  append/prepend, presigned URLs, and a mock that recomputes the signature
+  server-side so a wrongly-built request fails instead of looking plausible.
+  The router also gained trailing-wildcard routes (`/files/*`), covered there.
+- **361 / 361 checks pass** — the extra 91 before that cover the multi-driver
   storage facade (memory + local disks: put/get/append/copy/move/delete/
   listing/size/mtime), `UploadedFile` (extension/mime/store/storeAs/fake) and
   multipart uploads (RFC 7578 parsing, `request.file()`, path-stripping of
@@ -285,6 +300,27 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **`os.write` needs an `ArrayBuffer`, not a string**, so every MochiLara IO
   path is text. A multipart file body arrives as text too: binary payloads must
   be encoded by the client before upload.
+- **The S3 disk is text-payload.** `Http` has no byte-level body, so S3 objects
+  are strings: no chunked streaming, no multipart upload parts. That is a limit
+  of the runtime, not of the driver.
+- **`S3Driver.size()` reads a GET, not a HEAD.** The response layer rebuilds
+  `Content-Length` from the body it actually sends, so a HEAD here would always
+  report 0. (`exists()` still uses HEAD, which is free of side effects.)
+- **SigV4 signing runs on `js-crypto.js`, not the C core.** The core exposes
+  only `sha256Hex` / `hmacSha256Hex` for *string* input and its string->bytes
+  conversion is not byte-faithful (measured: a key byte >= 0x80 changes the
+  digest), so the signing-key chain — HMAC under the raw 32-byte output of the
+  previous HMAC — cannot be built on it. The pure-JS implementation is verified
+  against the native core for ASCII input, against FIPS 180-2 and RFC 4231
+  vectors (including binary keys, where the core fails) and against Node's
+  `crypto` for random binary inputs. `Hash` itself still routes to the core.
+- **`S3Driver` only sends `x-amz-acl` when you ask for a visibility.** Many IAM
+  policies deny `s3:PutObjectAcl`, so the default is "bucket policy applies".
+  `setVisibility()` is a real S3 ACL write.
+- **Routes with a trailing `*`** are a real pattern in this router
+  (`/files/*` captures the remainder in `params['*']`); the older `app.use`
+  catch-all style only runs for routes that already match, because `handle()`
+  answers 404 before the middleware chain runs.
 - **`LocalDriver.deleteDirectory()` removes files but cannot remove the
   directories** — mbjs has no rmdir, and `os.remove` cannot rmdir on Windows.
   It reports file removal only instead of claiming a cleared tree.

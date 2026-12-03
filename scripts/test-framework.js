@@ -67,6 +67,18 @@ import {
   NullDriver,
   UploadedFile,
   parseMultipart,
+  registerDriver,
+  S3Driver,
+  sigv4Sign,
+  presignRequest,
+  uriEncodePath,
+  uriEncodeQuery,
+  canonicalQueryString,
+  parseHttpDate,
+  amzTimestamp,
+  sha256HexText,
+  hmacSha256Hex,
+  hexToBytes,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -95,6 +107,23 @@ function section(title) {
   console.log(`\n== ${title} ==`);
 }
 
+/**
+ * Resolve the mbjs engine path (never hard-coded): MOCHILARA_ENGINE wins, then
+ * the first candidate that exists on disk.  The build moves between E: and C:.
+ */
+function resolveEngine() {
+  const candidates = [
+    std.getenv('MOCHILARA_ENGINE'),
+    'E:/bcf/mochiberry/build_manual/mbjs.exe',
+    'C:/bcf/mochiberry/build_manual/mbjs.exe',
+    'E:/libmochiberry/archanaberry/mbjs.exe',
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fileExists(candidate)) return candidate;
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------ */
 section('router');
 /* ------------------------------------------------------------------ */
@@ -120,6 +149,14 @@ section('router');
 
   const r5 = router.resolve('GET', '/nope/deep/path');
   check('deep miss → 404-ish', !r5.route);
+
+  // trailing wildcard: '/files/*' captures the remainder
+  const wide = router.resolve('GET', '/files/a/b.txt');
+  check('wildcard route matches deep path', !!wide.route && wide.params['*'] === 'a/b.txt',
+    JSON.stringify(wide.params));
+  const wideRoot = router.resolve('GET', '/files');
+  check('wildcard route matches the bare prefix', !!wideRoot.route && wideRoot.params['*'] === '',
+    JSON.stringify(wideRoot.params));
 }
 
 /* groups: prefix, nesting, middleware stacking */
@@ -1302,21 +1339,242 @@ section('laravel parity helpers');
 }
 
 /* ------------------------------------------------------------------ */
+section('s3 disk (sigv4 signing + live mock s3)');
+/* ------------------------------------------------------------------ */
+{
+  const KEY_ID = 'AKIAIOSFODNN7EXAMPLE';
+  const SECRET = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+  const EMPTY_HASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+  // sha256('Welcome to Amazon S3.') — the payload of the AWS worked example.
+  const PUT_HASH = '44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072';
+
+  /* ---- the AWS documentation's worked examples, byte for byte ---- */
+  const getExample = sigv4Sign({
+    method: 'GET',
+    path: '/test.txt',
+    headers: {
+      host: 'examplebucket.s3.amazonaws.com',
+      range: 'bytes=0-9',
+      'x-amz-content-sha256': EMPTY_HASH,
+      'x-amz-date': '20130524T000000Z',
+    },
+    region: 'us-east-1',
+    service: 's3',
+    keyId: KEY_ID,
+    secret: SECRET,
+    amzDate: '20130524T000000Z',
+  });
+  check('s3 sigv4 GET canonical request', getExample.canonicalRequest === [
+    'GET',
+    '/test.txt',
+    '',
+    'host:examplebucket.s3.amazonaws.com',
+    'range:bytes=0-9',
+    'x-amz-content-sha256:' + EMPTY_HASH,
+    'x-amz-date:20130524T000000Z',
+    '',
+    'host;range;x-amz-content-sha256;x-amz-date',
+    EMPTY_HASH,
+  ].join('\n'), 'canonical mismatch');
+  check('s3 sigv4 GET signature', getExample.signature === 'f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41',
+    getExample.signature);
+
+  const putExample = sigv4Sign({
+    method: 'PUT',
+    path: '/test%24file.text',
+    headers: {
+      date: 'Fri, 24 May 2013 00:00:00 GMT',
+      host: 'examplebucket.s3.amazonaws.com',
+      'x-amz-content-sha256': PUT_HASH,
+      'x-amz-date': '20130524T000000Z',
+      'x-amz-storage-class': 'REDUCED_REDUNDANCY',
+    },
+    region: 'us-east-1',
+    service: 's3',
+    keyId: KEY_ID,
+    secret: SECRET,
+    amzDate: '20130524T000000Z',
+    payloadHash: PUT_HASH,
+  });
+  check('s3 sigv4 PUT signature', putExample.signature === '98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd',
+    putExample.signature);
+  check('s3 sigv4 authorization header', putExample.authorization ===
+    'AWS4-HMAC-SHA256 Credential=' + KEY_ID + '/20130524/us-east-1/s3/aws4_request' +
+    ', SignedHeaders=date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class' +
+    ', Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd',
+    putExample.authorization);
+
+  // ListObjectsV2 canonical request (independent test vector).
+  const listCanonical = sigv4Sign({
+    method: 'GET',
+    path: '/',
+    query: { 'list-type': '2', prefix: 'foo' },
+    headers: {
+      host: 'examplebucket.s3.amazonaws.com',
+      'x-amz-content-sha256': EMPTY_HASH,
+      'x-amz-date': '20130524T000000Z',
+    },
+    region: 'us-east-1',
+    service: 's3',
+    keyId: KEY_ID,
+    secret: SECRET,
+    amzDate: '20130524T000000Z',
+  }).canonicalRequest;
+  check('s3 sigv4 list canonical request', listCanonical === [
+    'GET',
+    '/',
+    'list-type=2&prefix=foo',
+    'host:examplebucket.s3.amazonaws.com',
+    'x-amz-content-sha256:' + EMPTY_HASH,
+    'x-amz-date:20130524T000000Z',
+    '',
+    'host;x-amz-content-sha256;x-amz-date',
+    EMPTY_HASH,
+  ].join('\n'), 'canonical mismatch');
+
+  /* ---- pure-JS crypto (the native core cannot chain binary keys) ---- */
+  check('js sha256 abc vector', sha256HexText('abc') === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', sha256HexText('abc'));
+  check('js hmac rfc4231 #3 (binary key)', hmacSha256Hex(hexToBytes('aa'.repeat(20)), hexToBytes('dd'.repeat(50))) ===
+    '773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe', '');
+  check('js hmac matches the native core for ascii', sha256HexText('berry') === Hash.sha256('berry'), sha256HexText('berry'));
+
+  /* ---- encoding + date helpers ---- */
+  check('s3 path encoding escapes $', uriEncodePath('/test$file.txt') === '/test%24file.txt', uriEncodePath('/test$file.txt'));
+  check('s3 query encoding escapes /', uriEncodeQuery('docs/readme.txt') === 'docs%2Freadme.txt', uriEncodeQuery('docs/readme.txt'));
+  check('s3 canonical query sorts', canonicalQueryString({ prefix: 'J', 'max-keys': 2 }) === 'max-keys=2&prefix=J',
+    canonicalQueryString({ prefix: 'J', 'max-keys': 2 }));
+  check('s3 amz timestamp utc', amzTimestamp(new Date(Date.UTC(2026, 11, 3, 4, 5, 6))) === '20261203T040506Z',
+    amzTimestamp(new Date(Date.UTC(2026, 11, 3, 4, 5, 6))));
+  check('s3 http date parsed', parseHttpDate('Wed, 12 Oct 2023 17:48:24 GMT') === 1697132904000,
+    String(parseHttpDate('Wed, 12 Oct 2023 17:48:24 GMT')));
+  check('s3 http date rejects junk', parseHttpDate('yesterday') === null, String(parseHttpDate('yesterday')));
+
+  /* ---- driver configuration, no network ---- */
+  const hosted = new S3Driver({ key: 'AK', secret: 'S', bucket: 'my-bucket', region: 'eu-central-1' });
+  check('s3 url virtual-hosted', hosted.url('docs/a.txt') === 'https://my-bucket.s3.eu-central-1.amazonaws.com/docs/a.txt',
+    String(hosted.url('docs/a.txt')));
+  const pathStyled = new S3Driver({ key: 'AK', secret: 'S', bucket: 'b', endpoint: 'http://minio.local:9000' });
+  check('s3 url path-style', pathStyled.url('a/b.txt') === 'http://minio.local:9000/b/a/b.txt',
+    String(pathStyled.url('a/b.txt')));
+  check('s3 rejects traversal', hosted.put('../escape.txt', 'x') === false, String(hosted.put('../escape.txt', 'x')));
+  check('s3 capabilities', hosted.capabilities().list === true && hosted.capabilities().visibility === true, '');
+  check('s3 temporaryUrl presigned', /X-Amz-Signature=[0-9a-f]{64}/.test(String(hosted.temporaryUrl('a.txt', 60))) === true, '');
+  const s3Mgr = new StorageManager({
+    default: 's3',
+    disks: { s3: { driver: 's3', key: 'AK', secret: 'S', bucket: 'b', endpoint: 'http://127.0.0.1:18724' } },
+  });
+  check('manager builds an s3 disk', s3Mgr.disk() instanceof S3Driver, '');
+
+  /* ---- live: a real socket against a mock S3 the suite boots itself ---- */
+  const engine = resolveEngine();
+  if (!engine) {
+    check('engine present', false, 'no mbjs.exe found; set MOCHILARA_ENGINE');
+  } else {
+    const s3Port = 18724;
+    const s3Script = join(cwd(), 'scripts', 'mock-s3.js');
+    const s3Child = std.popen(`"${engine}" --std -m ${s3Script}`, 'r', null);
+    if (!s3Child) {
+      check('spawn mock s3', false, 'popen failed');
+    } else {
+      if (typeof s3Child.nonBlocking === 'function') s3Child.nonBlocking();
+      else if (typeof s3Child.setNonBlocking === 'function') s3Child.setNonBlocking(true);
+      let ready = null;
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        const line = s3Child.getline ? s3Child.getline() : null;
+        if (line && line.indexOf('READY') >= 0) { ready = line.trim(); break; }
+        await sleep(100);
+      }
+      check('mock s3 READY', !!ready, ready || 'no READY line');
+
+      if (ready) {
+        const disk = new S3Driver({
+          key: KEY_ID,
+          secret: SECRET,
+          bucket: 'test-bucket',
+          endpoint: `http://127.0.0.1:${s3Port}`,
+        });
+
+        check('s3 put', disk.put('docs/hello.txt', 'hello berry') === true, '');
+
+        // what did the driver actually sign and send?  (read it straight
+        // after the PUT — later calls would overwrite the snapshot)
+        const lastRaw = Http.get(`http://127.0.0.1:${s3Port}/__last`).rawBody;
+        const last = JSON.parse(lastRaw);
+        check('s3 signature verified server-side', last.signatureMatches === true, lastRaw);
+        check('s3 signed exactly host+amz headers',
+          String(last.headers && last.headers.authorization).indexOf('SignedHeaders=host;x-amz-content-sha256;x-amz-date') >= 0,
+          String(last.headers && last.headers.authorization));
+        check('s3 content hash header sent', last.headers['x-amz-content-sha256'] === sha256HexText('hello berry'),
+          String(last.headers['x-amz-content-sha256']));
+
+        const roundTrip = disk.get('docs/hello.txt');
+        check('s3 get round-trip', roundTrip === 'hello berry', String(roundTrip));
+        check('s3 exists true', disk.exists('docs/hello.txt') === true, String(disk.exists('docs/hello.txt')));
+        check('s3 exists false', disk.exists('docs/none.txt') === false, String(disk.exists('docs/none.txt')));
+
+        // listing (ListObjectsV2 + XML)
+        const putA = disk.put('docs/img/a.txt', 'A');
+        const putB = disk.put('docs/b.txt', 'B');
+        check('s3 nested puts', putA === true && putB === true, String(putA) + ',' + String(putB));
+        const files = disk.files('docs');
+        check('s3 files immediate only', files.indexOf('docs/b.txt') >= 0 && files.indexOf('docs/hello.txt') >= 0
+          && files.indexOf('docs/img/a.txt') === -1, files.join(','));
+        const dirs = disk.directories('docs');
+        check('s3 directories from common prefixes', dirs.indexOf('docs/img') >= 0, dirs.join(','));
+        const all = disk.allFiles('docs');
+        check('s3 allFiles recurses', all.indexOf('docs/img/a.txt') >= 0, all.join(','));
+
+        const size = disk.size('docs/hello.txt');
+        check('s3 size via HEAD content-length', size === 11, String(size));
+        const modified = disk.lastModified('docs/hello.txt');
+        check('s3 lastModified is ISO', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(String(modified)) === true, String(modified));
+
+        check('s3 copy', disk.copy('docs/hello.txt', 'docs/copy.txt') === true, '');
+        const copied = disk.get('docs/copy.txt');
+        check('s3 copy readback', copied === 'hello berry', String(copied));
+        check('s3 move', disk.move('docs/copy.txt', 'docs/moved.txt') === true && disk.exists('docs/copy.txt') === false, '');
+        const moved = disk.get('docs/moved.txt');
+        check('s3 move readback', moved === 'hello berry', String(moved));
+
+        check('s3 setVisibility public', disk.setVisibility('docs/hello.txt', 'public') === true, '');
+        check('s3 getVisibility private default', disk.getVisibility('docs/b.txt') === 'private', String(disk.getVisibility('docs/b.txt')));
+        check('s3 getVisibility public after set', disk.getVisibility('docs/hello.txt') === 'public', String(disk.getVisibility('docs/hello.txt')));
+
+        check('s3 append', disk.append('docs/b.txt', '+more') === true, '');
+        check('s3 append readback', disk.get('docs/b.txt') === 'B+more', String(disk.get('docs/b.txt')));
+        check('s3 prepend', disk.prepend('docs/b.txt', 'pre:') === true, '');
+        check('s3 prepend readback', disk.get('docs/b.txt') === 'pre:B+more', String(disk.get('docs/b.txt')));
+
+        check('s3 makeDirectory marker', disk.makeDirectory('docs/empty') === true && disk.exists('docs/empty/') === true, '');
+        check('s3 deleteDirectory', disk.deleteDirectory('docs') === true && disk.exists('docs/hello.txt') === false, '');
+        const url = disk.url('docs/hello.txt');
+        check('s3 url from the disk', url === `http://127.0.0.1:${s3Port}/test-bucket/docs/hello.txt`, String(url));
+
+        // missing keys are null, not a thrown exception
+        check('s3 missing read is null', disk.get('docs/gone.txt') === null, String(disk.get('docs/gone.txt')));
+        check('s3 delete a missing key is false', disk.delete('docs/gone.txt') === false, '');
+
+        Http.get(`http://127.0.0.1:${s3Port}/__shutdown`);
+      }
+
+      // give the child a bounded moment to exit so the pipe closes cleanly
+      const drainDeadline = Date.now() + 5000;
+      try {
+        while (Date.now() < drainDeadline) {
+          const line = s3Child.getline ? s3Child.getline() : null;
+          if (line === null || line === undefined) break;
+        }
+      } catch {}
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
 section('live HTTP: subprocess server + native client');
 /* ------------------------------------------------------------------ */
 {
-  // Engine path is resolved, never hard-coded: MOCHILARA_ENGINE wins, then the
-  // first candidate that exists on disk.  (The build moves between E: and C:.)
-  const engineCandidates = [
-    std.getenv('MOCHILARA_ENGINE'),
-    'E:/bcf/mochiberry/build_manual/mbjs.exe',
-    'C:/bcf/mochiberry/build_manual/mbjs.exe',
-    'E:/libmochiberry/archanaberry/mbjs.exe',
-  ];
-  let engine = null;
-  for (const candidate of engineCandidates) {
-    if (candidate && fileExists(candidate)) { engine = candidate; break; }
-  }
+  const engine = resolveEngine();
   if (!engine) {
     check('engine present', false, 'no mbjs.exe found; set MOCHILARA_ENGINE');
   } else {
