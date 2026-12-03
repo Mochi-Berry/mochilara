@@ -103,6 +103,32 @@ import {
   report,
   handler,
   renderException,
+  Lottery,
+  FeatureManager,
+  features as globalFeatures,
+  Feature,
+  enableSearch,
+  termsOf,
+  OAuthUser,
+  AccessToken,
+  AbstractProvider,
+  SocialiteManager,
+  McpServer,
+  McpTool,
+  McpResource,
+  McpPrompt,
+  mcpRoute,
+  TestResponse,
+  HttpFake,
+  fakeHttp,
+  Context,
+  defer,
+  deferredCount,
+  runDeferred,
+  once,
+  flushOnce,
+  Numbers,
+  Rule,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -1802,6 +1828,269 @@ section('group A: helpers, url generator, csrf, exceptions, api resource');
     goodPost.body);
   const badPost = await gaDispatch(gaFormApp, 'POST', '/submit?_token=deadbeef');
   check('csrf roundtrip rejects a bad token with 419', badPost.statusCode === 419, String(badPost.statusCode));
+}
+
+/* ------------------------------------------------------------------ */
+section('group B: feature flags, search, socialite, mcp, testing helpers');
+/* ------------------------------------------------------------------ */
+{
+  /* ---- feature flags (Pennant) ---- */
+  const flags = new FeatureManager();
+  flags.define('beta', (user) => user && user.beta === true);
+  flags.define('always-on', true);
+  flags.define('always-off', false);
+  check('feature define + active', flags.active('beta', { beta: true }) === true, '');
+  check('feature inactive for other scope', flags.active('beta', { beta: false }) === false, '');
+  check('feature literal definitions', flags.active('always-on') === true && flags.active('always-off') === false, '');
+  check('feature unknown throws', (() => { try { flags.active('nope'); return 'no'; } catch (e) { return String(e.message).indexOf('is not defined') >= 0; } })(), '');
+  check('feature allAreActive', flags.allAreActive(['always-on']) === true && flags.allAreActive(['always-on', 'always-off']) === false, '');
+  check('feature someAreActive', flags.someAreActive(['always-on', 'always-off']) === true, '');
+  check('feature allAreInactive/someAreInactive', flags.allAreInactive(['always-off']) === true && flags.someAreInactive(['always-on', 'always-off']) === true, '');
+  check('feature for() scoped view', flags.for({ beta: true }).active('beta') === true && flags.for({ beta: false }).inactive('beta') === true, '');
+  check('feature registered()', flags.registered().indexOf('beta') >= 0, flags.registered().join(','));
+  check('feature scopeKey', flags.scopeKey({ id: 9 }) === '9' && flags.scopeKey(42) === '42', '');
+  const gbFlipped = flags.toggle('always-on', 'user1');
+  check('feature toggle flips per scope', gbFlipped === false && flags.active('always-on', 'user1') === false && flags.active('always-on', 'user2') === true, '');
+  check('feature forget restores the definition', flags.forget('always-on', 'user1') === true && flags.active('always-on', 'user1') === true, '');
+  flags.startCache();
+  flags.for('cacheuser').active('beta');
+  check('feature cache answers', flags.for('cacheuser').active('beta') === false, '');
+  flags.stopCache();
+  const gbRoll = new Lottery(0.5, 'seed');
+  check('lottery is deterministic', gbRoll.bucket('u1') === gbRoll.bucket('u1'), '');
+  check('lottery zero never hits, one always does', new Lottery(0, 's').hits('x') === false && new Lottery(1, 's').hits('x') === true, '');
+  let gbHits = 0;
+  for (let i = 0; i < 400; i++) if (gbRoll.hits('scope-' + i)) gbHits++;
+  check('lottery 50% lands in 35-65%', gbHits > 140 && gbHits < 260, String(gbHits));
+
+  /* ---- search (Scout) ---- */
+  class Post extends Model {
+    static casts() { return { published: 'bool' }; }
+  }
+  Model.setDatabase(null);
+  const gbDb = new Database(':memory:');
+  gbDb.exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, body TEXT, published INTEGER)');
+  Model.setDatabase(gbDb);
+  enableSearch(Post, { prefix: ['title'] });
+  Post.create({ title: 'Berry kernel on ARM', body: 'a small sweet kernel', published: 1 });
+  Post.create({ title: 'Raspberry GPIO', body: 'general purpose input output', published: 0 });
+  Post.create({ title: 'Search party', body: 'the berry hunt', published: 1 });
+  check('scout searchableAs', Post.searchableAs() === 'posts_index', Post.searchableAs());
+  check('scout toSearchableArray', Post.toSearchableArray.call(new Post({ title: 'a', id: 1 })).title === 'a', '');
+  check('scout search matches body', Post.search('kernel').get().length === 1, String(Post.search('kernel').get().length));
+  check('scout search is AND across terms', Post.search('berry gpio').get().length === 1, '');
+  check('scout search OR across fields', Post.search('party').get().length === 1, '');
+  check('scout search no match', Post.search('nothing').get().length === 0, '');
+  check('scout search empty query matches all', Post.search('').get().length === 3, '');
+  check('scout search case-insensitive', Post.search('BERRY KERNEL').get().length === 1, '');
+  check('scout ranking puts the prefix hit first', Post.search('berry').raw()[0].model.title.indexOf('Berry') === 0,
+    Post.search('berry').raw()[0].model.title);
+  check('scout take', Post.search('').take(2).get().length === 2, '');
+  check('scout where filter', Post.search('').where('published', 1).get().length === 2
+    && Post.search('').where('published', 0).get().length === 1, '');
+  check('scout filter callback', Post.search('').filter((m) => m.published === false).get().length === 1, '');
+  const gbPage = Post.search('').paginate(2, 1);
+  check('scout paginate', gbPage.data.length === 2 && gbPage.total === 3 && gbPage.last_page === 2, JSON.stringify(gbPage.total));
+  check('scout paginate second page', Post.search('').paginate(2, 2).data.length === 1, '');
+  check('scout makeAllSearchable', Post.makeAllSearchable() === 3, String(Post.makeAllSearchable()));
+  check('scout termsOf dedupes', termsOf('A a B').join(',') === 'a,b', termsOf('A a B').join(','));
+
+  /* ---- socialite ---- */
+  const gbCfg = { clientId: 'cid', clientSecret: 'test-secret', redirectUrl: 'http://x.test/cb', scopes: ['read'] };
+  const gbGh = new SocialiteManager().provider('github', gbCfg);
+  check('socialite github redirect url',
+    gbGh.redirect('state123') === 'https://github.com/login/oauth/authorize?client_id=cid&redirect_uri=http%3A%2F%2Fx.test%2Fcb&scope=read&response_type=code&state=state123',
+    gbGh.redirect('state123'));
+  check('socialite github user url', gbGh.userUrl() === 'https://api.github.com/user', '');
+  check('socialite maps the raw user', (() => {
+    const attrs = gbGh.mapUserToObject({ id: 7, login: 'berry', email: 'b@x.t', avatar_url: 'http://a', name: 'Berry' });
+    return attrs.id === 7 && attrs.nickname === 'berry' && attrs.email === 'b@x.t';
+  })(), '');
+  check('oauth user json hides the token', new OAuthUser({ id: 1, accessToken: 'secret' }).toJSON().accessToken === '[redacted]', '');
+  check('access token parses the response', (() => { const t = new AccessToken({ access_token: 'a', expires_in: 3600 }); return t.accessToken === 'a' && t.expiresIn === 3600; })(), '');
+  check('socialite extend + configure', (() => {
+    const mgr = new SocialiteManager();
+    mgr.extend('custom', (c) => {
+      const p = new AbstractProvider(c);
+      p.authUrlBase = () => 'http://auth.test/authorize';
+      p.tokenUrl = () => 'http://auth.test/token';
+      p.userUrl = () => 'http://auth.test/me';
+      p.mapUserToObject = (raw) => new OAuthUser({ id: raw.sub, raw });
+      return p;
+    });
+    mgr.configure('custom', gbCfg);
+    return mgr.has('custom') === true
+      && mgr.provider('custom').redirect('s') === 'http://auth.test/authorize?client_id=cid&redirect_uri=http%3A%2F%2Fx.test%2Fcb&scope=read&response_type=code&state=s';
+  })(), '');
+  check('socialite unknown provider throws', (() => { const mgr = new SocialiteManager(); try { mgr.provider('nope'); return 'no'; } catch (e) { return String(e.message).indexOf('not configured') >= 0; } })(), '');
+
+  /* ---- mcp ---- */
+  const gbServer = new McpServer({ name: 'berry-mcp', version: '0.2.0' })
+    .tools([new McpTool({
+      name: 'echo', description: 'echo the input',
+      inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+      handle: (args) => ({ text: args.text, len: String(args.text || '').length }),
+    })])
+    .resources([new McpResource({ name: 'status', uri: 'status://now', read: () => ({ ok: true }) })])
+    .prompts([new McpPrompt({
+      name: 'greet', description: 'a greeting', arguments: [{ name: 'who', required: true }],
+      get: (args) => ({ text: 'hello ' + args.who }),
+    })]);
+  const gbInit = JSON.parse(gbServer.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' })));
+  check('mcp initialize', gbInit.result.serverInfo.name === 'berry-mcp' && gbInit.result.protocolVersion === '2025-06-18', '');
+  const gbList = JSON.parse(gbServer.handle(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })));
+  check('mcp tools list', gbList.result.tools.length === 1 && gbList.result.tools[0].name === 'echo', '');
+  const gbCall = JSON.parse(gbServer.handle(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'echo', arguments: { text: 'hi' } } })));
+  check('mcp tool call returns text content', gbCall.result.content[0].type === 'text' && JSON.parse(gbCall.result.content[0].text).text === 'hi', '');
+  check('mcp tool structured content', gbCall.result.structuredContent.text === 'hi', '');
+  const gbRes = JSON.parse(gbServer.handle(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'status://now' } })));
+  check('mcp resource read', gbRes.result.content[0].text.indexOf('"ok"') >= 0, '');
+  const gbPrompt = JSON.parse(gbServer.handle(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'prompts/get', params: { name: 'greet', arguments: { who: 'berry' } } })));
+  check('mcp prompt get', gbPrompt.result.content[0].text.indexOf('hello berry') >= 0, '');
+  check('mcp unknown method -32601', JSON.parse(gbServer.handle(JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'nope' }))).error.code === -32601, '');
+  check('mcp parse error -32700', JSON.parse(gbServer.handle('{ not json')).error.code === -32700, '');
+  check('mcp unknown tool -32602', JSON.parse(gbServer.handle(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'ghost' } }))).error.code === -32602, '');
+  check('mcp notification returns null', gbServer.handleMessage({ jsonrpc: '2.0', method: 'ping' }) === null, '');
+  check('mcp ping with id', JSON.parse(gbServer.handle(JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'ping' }))).id === 8, '');
+  check('mcp invalid request -32600', JSON.parse(gbServer.handleMessage('not an object')).error.code === -32600, '');
+
+  /* ---- testing helpers ---- */
+  const gbTr = (code, body, headers) => new TestResponse({
+    statusCode: code, body, headers: headers || { 'Content-Type': 'application/json' },
+  });
+  check('test assertOk', (() => { try { gbTr(200, '{}').assertOk(); return true; } catch { return false; } })(), '');
+  check('test assertOk fails on 201', (() => { try { gbTr(201, '{}').assertOk(); return false; } catch { return true; } })(), '');
+  check('test assertJsonPath', (() => { try { gbTr(200, JSON.stringify({ data: { id: 7 } })).assertJsonPath('data.id', 7); return true; } catch { return false; } })(), '');
+  check('test assertJsonPath mismatch throws', (() => { try { gbTr(200, '{"a":1}').assertJsonPath('a', 2); return false; } catch { return true; } })(), '');
+  check('test assertJsonCount', (() => { try { gbTr(200, JSON.stringify({ items: [1, 2, 3] })).assertJsonCount('items', 3); return true; } catch { return false; } })(), '');
+  check('test assertJsonFragment', (() => { try { gbTr(200, '{"id":1,"name":"b"}').assertJsonFragment({ id: 1 }); return true; } catch { return false; } })(), '');
+  check('test assertExactJson', (() => { try { gbTr(200, '{"id":1}').assertExactJson({ id: 1 }); return true; } catch { return false; } })(), '');
+  check('test assertSee / assertDontSee', (() => {
+    try { gbTr(200, 'hello berry').assertSee('berry'); gbTr(200, 'hello').assertDontSee('berry'); return true; } catch { return false; }
+  })(), '');
+  check('test assertHeader (case-insensitive)', (() => {
+    try { gbTr(200, '', { 'X-Powered-By': 'mochilara' }).assertHeader('x-powered-by', 'mochilara'); return true; } catch { return false; }
+  })(), '');
+  check('test status shortcuts', (() => {
+    try { gbTr(422, '{}').assertUnprocessable(); gbTr(404, '{}').assertNotFound(); gbTr(403, '{}').assertForbidden(); return true; } catch { return false; }
+  })(), '');
+  check('test assertNotFound fails on 500', (() => { try { gbTr(500, '{}').assertNotFound(); return false; } catch { return true; } })(), '');
+
+  const gbFake = new HttpFake();
+  const gbClient = { get: () => 'orig-get', post: () => 'orig-post', put: () => 'orig-put', patch: () => 'orig-patch', delete: () => 'orig-delete', request: () => 'orig-req' };
+  gbFake.stubbing([{ url: '/users', status: 200, body: { id: 9 } }]);
+  gbFake.install(gbClient);
+  const gbStubbed = gbClient.get('http://example.test/users', {});
+  check('fake intercepts and stubs', gbStubbed !== 'orig-get' && gbStubbed.status === 200 && gbStubbed.json().id === 9, 'intercepted');
+  check('fake records the call', gbFake.calls.length === 1 && gbFake.calls[0].url === 'http://example.test/users', String(gbFake.calls.length));
+  gbFake.stubbing([{ url: '/posts', status: 404, body: { error: 'nope' } }]);
+  const gbNotFound = gbClient.post('http://example.test/posts', { title: 'x' });
+  check('fake stub answers 404', gbNotFound.status === 404 && gbNotFound.json().error === 'nope' && gbNotFound.failed() === true, String(gbNotFound.status));
+  gbFake.assertSentCount(2);
+  gbFake.assertSent('/users');
+  check('fake assertSent throws when absent', (() => { try { gbFake.assertSent('/ghost'); return false; } catch { return true; } })(), '');
+  gbFake.calls = [];
+  check('fake default response', gbClient.get('http://example.test/other', {}).status === 200, '');
+  gbFake.restore();
+  check('fake restores the original client', gbClient.get('/x', {}) === 'orig-get' && gbClient.post('/x') === 'orig-post', '');
+}
+
+/* ------------------------------------------------------------------ */
+section('group C: context, defer/once, Number, Rule, model upsert/chunk');
+/* ------------------------------------------------------------------ */
+{
+  /* ---- Context facade ---- */
+  Context.flush();
+  Context.add('request_id', 'abc');
+  check('context add + get', Context.get('request_id') === 'abc', '');
+  check('context get fallback', Context.get('missing', 'd') === 'd', '');
+  check('context has', Context.has('request_id') === true && Context.has('nope') === false, '');
+  Context.replace('request_id', 'xyz');
+  check('context replace', Context.get('request_id') === 'xyz', '');
+  Context.addHidden('db_password', 'redacted-secret');
+  check('context hidden add + get', Context.getHidden('db_password') === 'redacted-secret', '');
+  check('context hidden stays out of dehydrate', Context.dehydrate().db_password === undefined, '');
+  check('context dehydrate shows visible values', Context.dehydrate().request_id === 'xyz', '');
+  check('context scope runs and restores', (() => {
+    const result = Context.scope({ tmp: 1 }, (ctx) => ctx.tmp);
+    return result === 1 && Context.get('tmp') === null;
+  })(), '');
+  Context.forgot('request_id');
+  check('context forgot', Context.has('request_id') === false, '');
+  Context.flush();
+  check('context flush', Context.has('request_id') === false && Context.hasHidden('db_password') === false, '');
+
+  /* ---- defer / once ---- */
+  const gcOrder = [];
+  defer(() => gcOrder.push('first'));
+  defer(() => gcOrder.push('second'));
+  check('defer queues', deferredCount() === 2, String(deferredCount()));
+  check('runDeferred drains in order', runDeferred() === null && gcOrder.join(',') === 'first,second', gcOrder.join(','));
+  check('deferred queue is empty after draining', deferredCount() === 0, '');
+  defer(() => { throw new Error('boom in defer'); });
+  check('runDeferred catches a throwing callback', String(runDeferred()) === 'Error: boom in defer', '');
+  flushOnce();
+  const gcMemo = once('calc').with((a, b) => a + b);
+  check('once memoizes the same args', gcMemo.call(2, 3) === 5 && gcMemo.call(2, 3) === 5, '');
+  check('once recomputes for different args', gcMemo.call(10, 10) === 20, '');
+  check('once is a stable singleton per branch', once('calc') === once('calc'), '');
+  check('once throws without with()', (() => { try { once('empty').call(1); return 'no'; } catch { return 'yes'; } })() === 'yes', '');
+
+  /* ---- Numbers ---- */
+  check('number format groups thousands', Numbers.format(1234567.891, 2) === '1,234,567.89', Numbers.format(1234567.891, 2));
+  check('number format negative', Numbers.format(-1234.5, 1) === '-1,234.5', Numbers.format(-1234.5, 1));
+  check('number format default precision rounds', Numbers.format(1234.56) === '1,235', Numbers.format(1234.56));
+  check('number currency usd', Numbers.currency(1000) === '$1,000.00', Numbers.currency(1000));
+  check('number currency eur', Numbers.currency(1000, 'EUR') === '€1,000.00', Numbers.currency(1000, 'EUR'));
+  check('number percentage', Numbers.percentage(0.42, 2) === '42.00%', Numbers.percentage(0.42, 2));
+  check('number fileSize', Numbers.fileSize(512) === '512 B' && Numbers.fileSize(1536, 1) === '1.5 KB' && Numbers.fileSize(5 * 1024 * 1024) === '5 MB', '');
+  check('number abbreviate', Numbers.abbreviate(1500) === '1.5K' && Numbers.abbreviate(2500000) === '2.5M', '');
+  check('number ordinal', Numbers.ordinal(21) === '21st' && Numbers.ordinal(3) === '3rd' && Numbers.ordinal(11) === '11th', '');
+  check('number forHumans', Numbers.forHumans(1000) === '1 thousand' && Numbers.forHumans(1234567) === '1.2 million' && Numbers.forHumans(2000000000) === '2 billion', '');
+  check('number clamp', Numbers.clamp(9, 1, 5) === 5 && Numbers.clamp(-2, 1, 5) === 1 && Numbers.clamp(3, 1, 5) === 3, '');
+  check('number sum', Numbers.sum([1, 2, 3]) === 6, '');
+
+  /* ---- Rule object ---- */
+  check('rule in returns the string form', Rule.in([1, 2, 3]) === 'in:1,2,3', Rule.in([1, 2, 3]));
+  check('rule required / nullable', Rule.required() === 'required' && Rule.nullable() === 'nullable', '');
+  class User extends Model {}
+  Model.setDatabase(null);
+  const gcDb = new Database(':memory:');
+  gcDb.exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, name TEXT)');
+  Model.setDatabase(gcDb);
+  User.create({ email: 'taken@x.t', name: 'a' });
+  User.create({ email: 'free@x.t', name: 'b' });
+  check('rule unique rejects a taken email', validate({ email: 'taken@x.t' }, { email: [Rule.unique(User, 'email')] }).fails() === true, '');
+  check('rule unique accepts a free email', validate({ email: 'brand-new@x.t' }, { email: [Rule.unique(User, 'email')] }).fails() === false, '');
+  check('rule unique ignores the current record', validate({ email: 'taken@x.t' }, { email: [Rule.unique(User, 'email', 1)] }).fails() === false, '');
+  check('rule exists passes/fails', validate({ email: 'free@x.t' }, { email: [Rule.exists(User, 'email')] }).fails() === false
+    && validate({ email: 'nope@x.t' }, { email: [Rule.exists(User, 'email')] }).fails() === true, '');
+  check('rule in string passes/fails', validate({ status: 'draft' }, { status: [Rule.in(['draft', 'live'])] }).fails() === false
+    && validate({ status: 'gone' }, { status: [Rule.in(['draft', 'live'])] }).fails() === true, '');
+  check('rule notIn passes/fails', validate({ status: 'gone' }, { status: [Rule.notIn(['draft', 'live'])] }).fails() === false
+    && validate({ status: 'draft' }, { status: [Rule.notIn(['draft', 'live'])] }).fails() === true, '');
+  check('rule uuid passes/fails', validate({ x: '123e4567-e89b-12d3-a456-426614174000' }, { x: [Rule.uuid()] }).fails() === false
+    && validate({ x: 'not-a-uuid' }, { x: [Rule.uuid()] }).fails() === true, '');
+  check('rule password checks', validate({ p: 'LongEnough1' }, { p: [Rule.password({ min: 8 })] }).fails() === false
+    && validate({ p: 'short' }, { p: [Rule.password({ min: 8 })] }).fails() === true, '');
+  check('rule requiredIf conditional', validate({ title: '', mode: 'create' }, { title: [Rule.requiredIf((data) => data.mode === 'create')] }).fails() === true
+    && validate({ title: '' }, { title: [Rule.requiredIf(() => false)] }).fails() === false, '');
+  check('rule prohibitedIf', validate({ secret: 'x' }, { secret: [Rule.prohibitedIf(() => true)] }).fails() === true, '');
+  check('rule custom closure', validate({ code: 'A1' }, { code: [Rule.custom((v) => v === 'A1')] }).fails() === false
+    && validate({ code: 'B2' }, { code: [Rule.custom((v) => v === 'A1')] }).fails() === true, '');
+
+  /* ---- Model upsert / chunk ---- */
+  const gcUps = User.upsert([
+    { email: 'taken@x.t', name: 'updated-name' },
+    { email: 'new@x.t', name: 'fresh' },
+  ], 'email', ['name']);
+  check('model upsert counts', gcUps.inserted === 1 && gcUps.updated === 1, JSON.stringify(gcUps));
+  check('model upsert updates the row', User.where('email', 'taken@x.t').first().name === 'updated-name', '');
+  check('model upsert inserts the row', User.where('email', 'new@x.t').first() !== null, '');
+  let gcChunks = 0;
+  let gcRows = 0;
+  User.chunk(2, (models) => { gcChunks++; gcRows += models.length; });
+  check('model chunk pages', gcChunks === 2 && gcRows === 3, gcChunks + '/' + gcRows);
 }
 
 /* ------------------------------------------------------------------ */

@@ -9,7 +9,7 @@ every shim is documented below).
 repo:    MochiLara
 engine:  mbjs (MochiBerry 0.0.4_alpha)
 lang:    JavaScript (mochiberry) + C99 (native core)
-status:  green — scripts/test-framework.js: 504 passed / 0 failed
+status:  green — scripts/test-framework.js: 619 passed / 0 failed
 ```
 
 ## Why
@@ -58,6 +58,15 @@ MochiLara/
 │     ├─ urls.js                 UrlGenerator + signed / temporary signed routes
 │     ├─ csrf.js                 VerifyCsrfToken + csrfToken (419 on mismatch)
 │     ├─ exceptions.js           HttpException family, abort(), handler, report()
+│     ├─ features.js              feature flags (Pennant) + deterministic Lottery
+│     ├─ scout.js                 model search (Scout) with a database engine
+│     ├─ socialite.js             OAuth2 (Socialite): AbstractProvider, GitHub/Google
+│     ├─ mcp.js                   MCP server (JSON-RPC 2.0): tools/resources/prompts
+│     ├─ testing.js               TestResponse, Http::fake, database assertions
+│     ├─ context.js               the Context facade (Laravel 11)
+│     ├─ defer.js                 defer() / once() helpers + drain after response
+│     ├─ numbers.js               Number:: format/currency/fileSize/ordinal/forHumans
+│     ├─ rules.js                 Rule object for validation (unique/exists/custom)
 │     ├─ storage.js              Storage facade + local/memory/null disks + registerDriver
 │     ├─ storage-s3.js           S3 disk: SigV4 signing, REST ops, presigned URLs
 │     ├─ log.js                  Log + Channel (single/daily/stack/memory)
@@ -79,7 +88,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (504 checks)
+│  ├─ test-framework.js          the suite (619 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -239,6 +248,49 @@ same way (parity of form, not a port of PHP code):
   and `handler.renderable(Class, fn)` mirror Laravel 11, `report()` only runs
   for real `Error`s, and `renderException()` swallows the internal message
   outside debug (non-HTTP exceptions answer a plain 500).
+- **Feature flags (`Feature`)** — `Feature.define('new-api', (user) => …)`,
+  `Feature.for(user).active('new-api')`, `Feature.active/inactive`,
+  `allAreActive/someAreActive/allAreInactive/someAreInactive`, `toggle`,
+  `forget`, `flushCache`. The in-memory driver holds `scopeKey::name` values
+  (ids for models), and `Lottery.odds(0.05, seed)` maps a scope to a stable
+  SHA-256 bucket so a rollout sticks to the same scope on every check.
+- **Model search (`Searchable`)** — `enableSearch(Post, {prefix: ['title']})`
+  then `Post.search('berry')->where('published', true)->take(2)->get()`,
+  `->raw()` (with scores), `->paginate(15, 2)`, `->count()`, `->first()`;
+  `Post.makeAllSearchable()` / `Post.searchableAs()`. The bundled engine reads
+  the rows back and matches in JS (contains / prefix, case-insensitive, AND of
+  terms) — the same effect as Scout's `LIKE` fallback without a search service.
+- **OAuth2 (`Socialite`)** — `Socialite.configure('github', {clientId, …})` +
+  `Socialite.provider('github')->redirect(state)` → the authorize URL, and
+  `->user(code)` → `OAuthUser` (token exchange + profile fetch over the native
+  HTTP client). `Socialite.extend('name', factory)` adds providers; `GitHub`
+  and `Google` ship. State is compared unless `stateless` is set.
+- **MCP server** — `new McpServer({name, version}).tools([…]).resources([…])
+  .prompts([…])` and `mcpRoute(app, '/mcp', server)`. JSON-RPC 2.0:
+  `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`,
+  `resources/read`, `prompts/list`, `prompts/get`; unknown method −32601,
+  malformed JSON −32700, unknown tool −32602, notifications → `null`/202.
+- **Testing helpers** — `assertResponse(res)` → `.assertOk()/.assertJsonPath()/
+  .assertJsonCount()/.assertJsonFragment()/.assertExactJson()/.assertSee()/
+  .assertHeader()/.assertUnprocessable()/.assertNotFound()` …; `fakeHttp([stubs])
+  .assertSentCount(n)/.assertSent(url)/.restore()`; `assertDatabase(db)` →
+  `.has(table, data)/.missing(table, data)/.count(table, n)`.
+- **Context** — `Context.add/get/has/replace/forgot/scope/addHidden/getHidden/
+  dehydrate/flush`: a global, request-scoped bag (Laravel 11's Context).
+- **`defer()` / `once()`** — `defer(fn)` queues a callback that the application
+  drains at the end of `handle()` (Laravel runs them after the response);
+  `once('name')->with(fn)` memoises per branch.
+- **`Number` helper** — `Number.format(1234567.891, 2)` → `1,234,567.89`,
+  `currency`, `percentage`, `fileSize`, `abbreviate`, `ordinal`, `forHumans`
+  (Laravel's exact rounding), `clamp`, `sum`.
+- **`Rule` object** — `Rule.in([...])` → the `in:a,b,c` string; `Rule.notIn`,
+  `Rule.unique(Model, column, ignoreId)`, `Rule.exists(Model, column)`,
+  `Rule.requiredIf/requiredUnless/requiredWith`, `Rule.prohibitedIf`,
+  `Rule.uuid/ulid/digits/json/password`, `Rule.custom(fn)` — the validator
+  runs object rules before its `present()` short-circuit.
+- **`Model::upsert` + `Model::chunk`** — `User.upsert(rows, 'email', ['name'])`
+  → `{inserted, updated}` (one find+update/create per row — no SQL
+  `ON CONFLICT`); `User.chunk(200, (models) => …)` pages hydrated models.
 - **`apiResource()`** — `app.apiResource('/posts', PostController,
   {only, except, names, api, parameter})`, registering index/show/store/update/
   destroy with Laravel's names (`posts.show`) and `{post}` as the route
@@ -283,7 +335,10 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **504 / 504 checks pass** (current) — the extra 79 cover Group A: the global
+- **619 / 619 checks pass** (current) — the extra 115 cover Group B (feature
+  flags, Scout search, Socialite, MCP, testing helpers) and Group C (Context,
+  defer/once, Number, Rule, Model upsert/chunk).
+- **504 / 504 checks pass** — the extra 79 before that cover Group A: the global
   helpers (including `blank('   ')`), signed and temporary signed routes
   (verify / tamper / expiry / determinism), the CSRF middleware end to end
   (good token, wrong token → 419, header token, `except` wildcard, GET skip,
@@ -314,7 +369,22 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 
 ## Honest limits
 
-- **Group A closes the visible JS-side Laravel 12 gaps, not the C-side ones.**
+- **`defer()` callbacks are drained at the end of `handle()`.** An exception
+  in one callback is caught and returned (the queue keeps draining), and the
+  framework has no shutdown hook, so a `defer()` scheduled outside a request
+  only runs when `runDeferred()` is called (or the next request finishes).
+- **`Lottery` is deterministic but not truly random.** The bucket comes from
+  `sha256(seed|scope)`, so a 50% rollout is stable per scope — that is the
+  point, but the distribution is hash-based, not a PRNG.
+- **`Number` uses a fixed English locale** (`1,234.56`); ICU/intl is not
+  available on the runtime, so locale-aware formats are not emulated.
+- **`Socialite`'s token exchange is synchronous** (the native HTTP client is
+  blocking). A provider must be `stateless` or pass the same state it was
+  created with, otherwise `user()` throws on a mismatch.
+- **The MCP server is a JSON-RPC endpoint, not a stdio transport.** There is
+  no `--stdio` mode; `mcpRoute()` mounts it on an HTTP route (the same shape
+  as `Mcp::web('/mcp')`).
+- **Group B/C close the visible JS-side Laravel 12 gaps, not the C-side ones.**
   `helpers.js` / `urls.js` / `csrf.js` / `exceptions.js` are pure JS and need
   no core change; feature flags, search, OAuth2 and MCP still need their own
   modules (see below).
