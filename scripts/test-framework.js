@@ -43,12 +43,17 @@ import {
   parseArgv,
   argsFromEnv,
   Relation,
+  EagerLoad,
   factory,
   Factory,
   Seeder,
   Observer,
   MODEL_EVENTS,
   Dispatcher,
+  Gate,
+  JsonResource,
+  ResourceCollection,
+  PaginatedResourceResponse,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -512,6 +517,84 @@ section('orm: soft deletes, casts, eager load');
   check('eager belongsTo hydrated', posts.every((p) => p.getAttribute('user') instanceof EUser), '');
 
   cdb.close(); sdb.close(); edb.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('authorization (gate + policy) + api resources');
+/* ------------------------------------------------------------------ */
+{
+  const db = new Database(':memory:');
+  db.exec('create table users(id integer primary key, name text)');
+  db.exec('create table posts(id integer primary key, user_id integer, title text)');
+  class GUser extends Model { static get table() { return 'users'; } }
+  class GPost extends Model { static get table() { return 'posts'; } }
+  GUser.setDatabase(db); GPost.setDatabase(db);
+  const owner = GUser.create({ name: 'owner' });
+  const other = GUser.create({ name: 'other' });
+  const post = GPost.create({ user_id: owner.id, title: 'p' });
+
+  // Closure ability
+  const g = new Gate(null);
+  g.define('edit', (user, p) => user.id === p.user_id);
+  check('gate allows owner', g.forUser(owner).allows('edit', post) === true, '');
+  check('gate denies other', g.forUser(other).allows('edit', post) === false, '');
+  check('gate denies() mirrors', g.forUser(other).denies('edit', post), true);
+  check('gate allows() for owner', g.forUser(owner).allows('edit', post), true);
+
+  // before() short-circuit
+  const g2 = new Gate(null);
+  g2.before((user) => user.name === 'owner');
+  g2.define('edit', () => true);
+  check('gate before short-circuit allow', g2.forUser(owner).allows('edit', post), true);
+  check('gate before short-circuit deny', g2.forUser(other).allows('edit', post) === false, '');
+
+  // Model policy
+  const g3 = new Gate(null);
+  g3.policy(GPost, {
+    update(user, p) { return user.id === p.user_id; },
+    delete() { return false; },
+  });
+  check('policy allows owner', g3.forUser(owner).allows('update', post), true);
+  check('policy denies other', g3.forUser(other).allows('update', post) === false, '');
+  check('policy method returning false', g3.forUser(owner).allows('delete', post) === false, '');
+
+  // authorize() throws
+  let threw = false;
+  try { g3.forUser(other).authorize('update', post); } catch (e) { threw = e.name === 'AuthorizationException'; }
+  check('gate authorize throws on deny', threw, true);
+  let noThrow = true;
+  try { g3.forUser(owner).authorize('update', post); } catch (e) { noThrow = false; }
+  check('gate authorize passes on allow', noThrow, true);
+
+  // JsonResource
+  class UserResource extends JsonResource {
+    toArray() { return { id: this.resource.id, nm: this.resource.name }; }
+  }
+  const ur = UserResource.make(owner);
+  check('resource toArray', ur.toArray().nm === 'owner', String(ur.toArray().nm));
+  check('resource envelope', ur.resolve().data.nm === 'owner', String(ur.resolve().data.nm));
+  check('resource toJson', ur.toJson().indexOf('"data"') > 0, true);
+  const coll = UserResource.collection([owner, other]);
+  check('resource collection length', coll.toArray().length === 2, String(coll.toArray().length));
+  check('resource collection envelope', coll.resolve().data[1].nm === 'other', String(coll.resolve().data[1].nm));
+  check('resource additional()', ur.additional({ links: { self: '/u' } }).resolve().links.self === '/u', '');
+
+  // when() omits the key entirely on resolve
+  class CondResource extends JsonResource {
+    toArray() {
+      return { id: this.resource.id, email: this.when(this.resource.name === 'owner', 'yes') };
+    }
+  }
+  check('resource when includes', new CondResource(owner).resolve().data.email === 'yes', String(new CondResource(owner).resolve().data.email));
+  check('resource when omits', new CondResource(other).resolve().data.hasOwnProperty('email') === false, '');
+
+  // Paginated resource
+  const pag = { data: [owner, other], total: 2, current_page: 1, last_page: 1 };
+  const resolved = new PaginatedResourceResponse(pag, {}, UserResource).resolve();
+  check('paginated resource data', resolved.data.length === 2, String(resolved.data.length));
+  check('paginated resource meta', resolved.total === 2, String(resolved.total));
+
+  db.close();
 }
 
 /* ------------------------------------------------------------------ */
