@@ -54,6 +54,11 @@ import {
   JsonResource,
   ResourceCollection,
   PaginatedResourceResponse,
+  Carbon,
+  now,
+  Translator,
+  Schedule,
+  cronMatches,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -593,6 +598,60 @@ section('authorization (gate + policy) + api resources');
   const resolved = new PaginatedResourceResponse(pag, {}, UserResource).resolve();
   check('paginated resource data', resolved.data.length === 2, String(resolved.data.length));
   check('paginated resource meta', resolved.total === 2, String(resolved.total));
+
+  db.close();
+}
+
+/* ------------------------------------------------------------------ */
+section('carbon dates, localization, scheduler');
+/* ------------------------------------------------------------------ */
+{
+  // Carbon
+  const c = Carbon.create(2026, 0, 15, 10, 30, 0);
+  check('carbon format Y-m-d', c.format('Y-m-d') === '2026-01-15', c.format('Y-m-d'));
+  check('carbon format H:i', c.format('H:i') === '10:30', c.format('H:i'));
+  check('carbon addDays immutable', c.addDays(3).format('Y-m-d') === '2026-01-18', c.addDays(3).format('Y-m-d'));
+  check('carbon base unmutated', c.format('Y-m-d') === '2026-01-15', c.format('Y-m-d'));
+  check('carbon subDays month rollover', c.subDays(20).format('Y-m-d') === '2025-12-26', c.subDays(20).format('Y-m-d'));
+  check('carbon addMonths', c.addMonths(2).format('Y-m-d') === '2026-03-15', c.addMonths(2).format('Y-m-d'));
+  check('carbon diffForHumans ago', c.subDays(5).diffForHumans(c) === '5 days ago', c.subDays(5).diffForHumans(c));
+  check('carbon diffForHumans future', c.addDays(2).diffForHumans(c) === 'in 2 days', c.addDays(2).diffForHumans(c));
+  check('now() returns Carbon', now() instanceof Carbon, '');
+
+  // datetime model cast (Carbon-aware)
+  const db = new Database(':memory:');
+  db.exec('create table events(id integer primary key, title text, starts_at text)');
+  class Ev extends Model { static get table() { return 'events'; } static casts() { return { starts_at: 'datetime' }; } }
+  Ev.setDatabase(db);
+  const ev = Ev.create({ title: 'show', starts_at: new Date('2026-06-01T09:00:00.000Z') });
+  check('datetime cast persists string', typeof db.table('events').get()[0].starts_at === 'string', '');
+  check('datetime cast reads Carbon', Ev.find(ev.id).getAttribute('starts_at') instanceof Carbon, '');
+
+  // Localization
+  const tr = new Translator('en');
+  tr.lines('en', { greeting: 'Hello, :name', auth: { failed: 'creds bad' }, apples: 'one apple|many apples' });
+  tr.lines('id', { greeting: 'Halo, :name' });
+  check('trans with replace', tr.get$('greeting', { name: 'Berry' }) === 'Hello, Berry', tr.get$('greeting', { name: 'Berry' }));
+  tr.setLocale('id');
+  check('trans locale switch', tr.get$('greeting', { name: 'Berry' }) === 'Halo, Berry', tr.get$('greeting', { name: 'Berry' }));
+  check('trans fallback to en', tr.get$('auth.failed') === 'creds bad', tr.get$('auth.failed'));
+  check('trans missing returns key', tr.get$('does.not.exist') === 'does.not.exist', tr.get$('does.not.exist'));
+
+  // Scheduler (matching + dispatch; needs an external tick loop — documented)
+  const sch = new Schedule();
+  let fired = 0;
+  sch.call(() => { fired += 1; }).everyMinute();
+  check('everyMinute due', sch.dueEvents(new Date(2026, 0, 15, 10, 30, 5)).length === 1, '');
+  const s2 = new Schedule();
+  s2.call(() => {}).dailyAt('10:30');
+  check('dailyAt due', s2.dueEvents(new Date(2026, 0, 15, 10, 30, 0)).length === 1, '');
+  check('dailyAt not due', s2.dueEvents(new Date(2026, 0, 15, 9, 30, 0)).length === 0, '');
+  check('scheduler run executes', sch.run(new Date(2026, 0, 15, 10, 30, 5)).length === 1 && fired === 1, '');
+  check('cron step minute match', cronMatches('*/15 * * * *', new Date(2026, 0, 15, 10, 30, 0)), '');
+  check('cron step minute reject', cronMatches('*/15 * * * *', new Date(2026, 0, 15, 10, 31, 0)) === false, '');
+  check('cron weekday THU matches 1-5', cronMatches('0 0 * * 1-5', new Date(2026, 0, 15, 0, 0, 0)), '');
+  check('cron weekend SUN matches 0,6', cronMatches('0 0 * * 0,6', new Date(2026, 0, 18, 0, 0, 0)), '');
+  check('cron weekday rejects SUN', cronMatches('0 0 * * 1-5', new Date(2026, 0, 18, 0, 0, 0)) === false, '');
 
   db.close();
 }
