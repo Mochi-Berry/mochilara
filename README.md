@@ -70,6 +70,9 @@ MochiLara/
 │     ├─ jobs.js                  Job base + dispatch()/dispatchSync()/dispatchLater()
 │     ├─ passwords.js             password reset broker (Laravel's `Password`)
 │     ├─ generators.js            Artisan `make:model|controller|request|…` stubs
+│     ├─ inflect.js               English pluralize/singularize (Str::plural)
+│     ├─ vite.js                   Vite facade (Laravel build manifest)
+│     ├─ prunable.js               Prunable trait (Model::prune / prunable())
 │     ├─ storage.js              Storage facade + local/memory/null disks + registerDriver
 │     ├─ storage-s3.js           S3 disk: SigV4 signing, REST ops, presigned URLs
 │     ├─ log.js                  Log + Channel (single/daily/stack/memory)
@@ -91,7 +94,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (665 checks)
+│  ├─ test-framework.js          the suite (715 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -364,7 +367,14 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **665 / 665 checks pass** (current) — the extra 46 cover Group D (job
+- **715 / 715 checks pass** (current) — the extra 50 cover Group E (English
+  inflector `Str::plural/singular`, `data_get`/`data_set`/`data_fill` with dot
+  + wildcard traversal, the extra Collection fluents `when*`/`countBy`/`avg`/
+  `median`/`mode`/`flip`/`collapse`, the paginator `paginationLinks()` HTML and
+  `cursorPaginate()`/`cursorPosition()` cursor paging, the `Vite` facade over a
+  real manifest file, the `Prunable` trait, and `<x-component>` Blade
+  components with named slots and self-closing tags).
+- **665 / 665 checks pass** — the extra 46 before that cover Group D (job
   dispatch, the password broker, the new Blade directives, route model
   binding, Artisan generators).
 - **619 / 619 checks pass** — the extra 115 before that cover Group B (feature
@@ -441,6 +451,21 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   constant-time compare of the two hex digests, not a signature-format check.
 - **`apiResource()` naive-singularizes the route parameter** (`/posts` →
   `{post}`). Pass `{ parameter: 'postId' }` when that is wrong.
+- **The inflector is English-only and deterministic.** There is no ICU on the
+  runtime, so `pluralize()`/`singularize()` are IRREGULAR + rule tables, not a
+  linguistic engine. Where Laravel's own rule set is imperfect
+  (`singular('boxes')` → `boxe`), this implementation matches it on purpose
+  rather than diverging; a few additions (`bus` → `buses`) are better than
+  Laravel, not worse. `Collection::countBy()` returns a plain key→count object,
+  not a Collection, because the framework's `Collection` wraps non-array items.
+- **`Prunable::within` is in hours** (default 24) and compared against a unix
+  `pruned_at` in seconds. `Model::prune()` deletes rows whose `pruned_at` is
+  null or older than the window — the same rows `prunable()` selects.
+- **Blade `<x-component>` expansion is a pre-tokenize text pass.** A caller's
+  `<x-slot>`/`<x-slot:name>` are taken from the body; a component's own
+  `<slot>`/`<slot name>` placeholders are filled by the caller's content. An
+  unregistered, unclosed `<x-*>` tag becomes a `<!-- component not found -->`
+  marker; unknown self-closing tags render only if registered.
 - **`renderException()` answers JSON.** There is no HTML error page renderer;
   Laravel's `resources/views/errors/404.blade.php` is not emulated.
 

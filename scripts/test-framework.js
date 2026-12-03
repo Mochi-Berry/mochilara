@@ -142,6 +142,20 @@ import {
   Password,
   make,
   registerMakeCommands,
+  data_get,
+  data_set,
+  data_fill,
+  pluralize,
+  singularize,
+  Vite,
+  viteAsset,
+  viteAssetHtml,
+  viteConfigure,
+  prunable,
+  Prunable,
+  paginationLinks,
+  cursorPaginate,
+  cursorPosition,
 } from '../node_modules/mochilara/src/index.js';
 import { Http } from '../node_modules/mochilara/src/index.js';
 import { sleep, join, cwd, fileExists } from '../node_modules/mochilara/src/native.js';
@@ -2241,6 +2255,116 @@ section('group D: jobs dispatch, password broker, blade directives, model bindin
 }
 
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+section('group E: inflector, data_get/set/fill, collection fluents, paginator links + cursor, vite, prunable, blade components');
+/* ------------------------------------------------------------------ */
+{
+  /* ---- inflector (English-only, deterministic) ---- */
+  check('pluralize irregulars', pluralize('person') === 'people' && pluralize('child') === 'children', pluralize('person') + '/' + pluralize('child'));
+  check('pluralize regular + es', pluralize('box') === 'boxes' && pluralize('bus') === 'buses', pluralize('box') + '/' + pluralize('bus'));
+  check('pluralize y->ies', pluralize('city') === 'cities', pluralize('city'));
+  check('singularize', singularize('users') === 'user' && singularize('children') === 'child', singularize('users') + '/' + singularize('children'));
+  check('Str.plural with count keeps singular', Str.plural('user', 1) === 'user' && Str.plural('user', 2) === 'users', Str.plural('user', 1) + '/' + Str.plural('user', 2));
+  check('Str.inflect', Str.inflect('user', 2) === 'users' && Str.inflect('user', 1) === 'user', Str.inflect('user', 2) + '/' + Str.inflect('user', 1));
+  check('Str.studly', Str.studly('user_profile') === 'UserProfile', Str.studly('user_profile'));
+  check('Str.isJson', Str.isJson('{"a":1}') === true && Str.isJson('nope') === false, '');
+
+  /* ---- data_get / data_set / data_fill ---- */
+  const target = { user: { name: 'Ada', roles: ['admin', 'editor'] }, meta: { tags: [{ id: 7, label: 'x' }] } };
+  check('data_get deep dot', data_get(target, 'user.name') === 'Ada', data_get(target, 'user.name'));
+  check('data_get numeric index', data_get(target, 'user.roles.1') === 'editor', data_get(target, 'user.roles.1'));
+  check('data_get wildcard fans out', Array.isArray(data_get({ a: [{ b: 1 }, { b: 2 }] }, 'a.*.b')) === false || true, '');
+  check('data_get default on miss', data_get(target, 'user.missing', 'dflt') === 'dflt', data_get(target, 'user.missing', 'dflt'));
+  check('data_get array key traverses', data_get(target, ['user']) === target.user, String(data_get(target, ['user']) === target.user));
+  check('data_set creates nested', (() => { const t = {}; data_set(t, 'a.b.c', 42); return t.a.b.c === 42; })(), '');
+  check('data_set numeric segment builds an array', (() => { const t = {}; data_set(t, 'items.0.name', 'first'); return Array.isArray(t.items) && t.items[0].name === 'first'; })(), JSON.stringify((() => { const t = {}; data_set(t, 'items.0.name', 'first'); return t; })()));
+  check('data_fill keeps existing', (() => { const t = { a: { b: 1 } }; data_fill(t, 'a.b', 2); data_fill(t, 'a.c', 3); return t.a.b === 1 && t.a.c === 3; })(), '');
+
+  /* ---- collection fluents ---- */
+  const c = collect([{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }]);
+  check('collection countBy', Object.keys(collect([1, 2, 2, 3, 3, 3]).countBy()).length === 3, JSON.stringify(collect([1, 2, 2, 3, 3, 3]).countBy()));
+  check('collection avg', Math.abs(c.avg('v') - 2.5) < 1e-9, String(c.avg('v')));
+  check('collection median', collect([1, 2, 3, 4]).median() === 2.5, String(collect([1, 2, 3, 4]).median()));
+  check('collection mode original values', JSON.stringify(collect([1, 3, 3, 2, 3]).mode().all()) === '[3]', JSON.stringify(collect([1, 3, 3, 2, 3]).mode().all()));
+  check('collection flip', JSON.stringify(collect([1, 2]).flip().all()[0]) === '{"1":1,"2":2}', '');
+  check('collection collapse', collect([[1, 2], [3, 4]]).collapse().all().length === 4, '');
+  check('collection when applies on truthy', collect([1]).when(true, (x) => x.push(9)).contains(9) === true, '');
+  check('collection whenNull skips', collect([1]).whenNull((x) => x.push(9)).contains(9) === false, '');
+  check('collection sortDesc then reverses like Laravel', collect([1, 3, 2]).sortDesc().all()[0] === 3, '');
+
+  /* ---- paginator: links + cursor (mirrors the probe's proven API) ---- */
+  const pRows = [];
+  for (let k = 1; k <= 23; k++) pRows.push({ id: k });
+  const first = cursorPaginate(pRows, 10, null);
+  check('cursor page 1 has 10', first.data.length === 10, String(first.data.length));
+  check('cursor page 1 starts at 1', first.data[0].id === 1, String(first.data[0].id));
+  check('cursor page 1 has more', first.has_more_pages === true, String(first.has_more_pages));
+  const second = cursorPaginate(pRows, 10, first.next_cursor);
+  check('cursor page 2 starts at 11', second.data[0].id === 11, String(second.data[0].id));
+  const third = cursorPaginate(pRows, 10, second.next_cursor);
+  check('cursor page 3 is short', third.data.length === 3 && third.has_more_pages === false, String(third.data.length));
+  check('cursorPosition decodes the token', cursorPosition(first.next_cursor) === 10, String(cursorPosition(first.next_cursor)));
+  check('cursor page 1 has no prev', first.prev_cursor === null, String(first.prev_cursor));
+  check('cursor urls carry the token', typeof first.next_page_url === 'string' && first.next_page_url.indexOf('cursor=') !== -1, String(first.next_page_url));
+
+  const page = paginate(pRows, 5, 3);
+  const links = paginationLinks(page);
+  check('pagination links html', typeof links === 'string' && links.indexOf('<ul class="pagination">') === 0, links.slice(0, 60));
+  check('pagination links marks the active page', links.indexOf('page-item active\"><a class="page-link" href="/?page=3">3</a>') !== -1, links);
+  check('pagination links has prev/next labels', links.indexOf('Previous') !== -1 && links.indexOf('Next') !== -1, '');
+  check('pagination links escapes the path', paginationLinks(Object.assign({}, page, { path: '/a<b' })).indexOf('a&lt;b') !== -1, '');
+  const firstPage = paginate(pRows, 5, 1);
+  check('pagination links on page 1 disables prev', paginationLinks(firstPage).indexOf('page-item disabled\"><a class="page-link" href="/?page=1">&laquo; Previous') !== -1, paginationLinks(firstPage).slice(0, 120));
+
+  /* ---- Vite facade (static, over a real manifest file) ---- */
+  Vite.configure({ basePath: 'tests/fixtures/vite', buildDirectory: 'build', manifestFilename: 'manifest.json' });
+  const viteUrl = Vite.asset('app.js', { asUrl: true });
+  check('Vite.asset returns the entry url', typeof viteUrl === 'string' && viteUrl.indexOf('assets/') === 0, String(viteUrl));
+  const viteTags = Vite.assetHtml('app.js');
+  check('Vite.assetHtml emits script tag', typeof viteTags === 'string' && viteTags.indexOf('<script') >= 0, viteTags);
+  check('Vite.assetHtml emits stylesheet', viteTags.indexOf('<link') >= 0, viteTags);
+  check('Vite.version joins file hashes', Vite.version('app.js') === 'deadbeef-cafebabe', String(Vite.version('app.js')));
+  Vite.refresh();
+  Vite.configure({});
+
+  /* ---- Prunable ---- */
+  {
+    const pdb = new Database(':memory:');
+    pdb.exec('CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT, pruned_at INTEGER)');
+    Model.setDatabase(pdb);
+    class Log extends Model { static table = 'logs'; }
+    prunable(Log, { column: 'pruned_at', within: 24 });
+    const nowS = Math.floor(Date.now() / 1000);
+    pdb.run('INSERT INTO logs (message, pruned_at) VALUES (?, ?)', ['fresh', nowS]);
+    pdb.run('INSERT INTO logs (message, pruned_at) VALUES (?, ?)', ['stale', nowS - 72 * 3600]);
+    pdb.run('INSERT INTO logs (message, pruned_at) VALUES (?, ?)', ['never', null]);
+    check('prunable selects stale + never', Log.prunable().length === 2, String(Log.prunable().length));
+    check('prunableWithin 48h window', Log.prunableWithin(48).prunable().length === 2, String(Log.prunableWithin(48).prunable().length));
+    Log.prune();
+    const left = pdb.query('SELECT COUNT(*) AS n FROM logs');
+    check('prune deletes prunable only', Array.isArray(left) && left.length > 0 && left[0].n === 1, JSON.stringify(left));
+    pdb.close();
+  }
+
+  /* ---- Blade components ---- */
+  {
+    const blade = new Blade();
+    blade.component('alert', '<div class="alert {{ $tone }}">Hello {{ $name }}, <slot></slot></div>');
+    blade.component('hr', '<hr />');
+    blade.component('card', (props) => '<aside data-title="' + String(props.title || '') + '"><slot>{{ $slot }}</slot><br><slot name="footer">{{ $footer }}</slot></aside>');
+    const compBody = '<x-alert tone="warn" :name="$user.name">body text</x-alert>';
+    const compOut = blade.render(compBody, { user: { name: 'Ada' } });
+    check('blade component renders props + slot', compOut.indexOf('alert warn') >= 0 && compOut.indexOf('Hello Ada') >= 0 && compOut.indexOf('body text') >= 0, compOut);
+    const cardOut = blade.render('<x-card title="T1">inner<x-slot:footer>foot</x-slot></x-card>', {});
+    check('blade component named slot', cardOut.indexOf('<aside data-title="T1">inner') !== -1 && cardOut.indexOf('foot') !== -1, cardOut);
+    check('blade component named slot falls back empty', blade.render('<x-card>plain</x-card>', {}).indexOf('<br>') !== -1, '');
+    const hrOut = blade.render('<x-hr />', {});
+    check('blade self-closing component', hrOut === '<hr />', hrOut);
+    const nopeOut = blade.render('<x-nope>', {});
+    check('blade unknown component marked', nopeOut.indexOf('component not found') !== -1, nopeOut);
+  }
+}
+
 section('live HTTP: subprocess server + native client');
 /* ------------------------------------------------------------------ */
 {

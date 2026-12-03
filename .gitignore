@@ -8,6 +8,8 @@ qr.png
 qr.txt
 
 # scratch probes
+.suite-gen/
+.dbg-*.js
 .probe-*.js
 .bisect*.js
 .dbprobe*.js
