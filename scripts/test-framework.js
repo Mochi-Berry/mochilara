@@ -454,6 +454,67 @@ section('model events & observers');
 }
 
 /* ------------------------------------------------------------------ */
+section('orm: soft deletes, casts, eager load');
+/* ------------------------------------------------------------------ */
+{
+  // Casts — a fresh DB so ids never interact with other blocks.
+  const cdb = new Database(':memory:');
+  cdb.exec('create table users(id integer primary key, name text, email text, active integer default 1)');
+  cdb.exec('create table posts(id integer primary key, user_id integer, title text, views integer default 0)');
+  class CUser extends Model { static get table() { return 'users'; } static casts() { return { active: 'bool' }; } }
+  class CPost extends Model { static get table() { return 'posts'; } static casts() { return { views: 'int' }; } }
+  CUser.setDatabase(cdb); CPost.setDatabase(cdb);
+  const cu = CUser.create({ name: 'myana', email: 'a@b.c', active: 1 });
+  check('cast int roundtrip', CUser.find(cu.id).getAttribute('active') === true, '');
+  const cp = CPost.create({ user_id: cu.id, title: 'x', views: 5 });
+  check('cast int getAttribute', CPost.find(cp.id).getAttribute('views') === 5, '');
+
+  // Soft deletes
+  const sdb = new Database(':memory:');
+  sdb.exec('create table users(id integer primary key, name text, active integer default 1, deleted_at text)');
+  class SUser extends Model { static get table() { return 'users'; } static softDeletes() { return true; } }
+  SUser.setDatabase(sdb);
+  const su = SUser.create({ name: 'gone', active: 1 });
+  check('soft delete returns 1', su.delete() === 1, '');
+  check('soft delete excluded from all', SUser.all().length === 0, String(SUser.all().length));
+  check('onlyTrashed finds it', SUser.onlyTrashed().count() === 1, String(SUser.onlyTrashed().count()));
+  check('withTrashed finds it', SUser.withTrashed().count() === 1, String(SUser.withTrashed().count()));
+  check('trashed() true', su.trashed() === true, '');
+  su.restore();
+  check('restore brings it back', SUser.all().length === 1, String(SUser.all().length));
+  check('restore clears deleted_at', SUser.find(su.id).getAttribute('deleted_at') === null, String(SUser.find(su.id).getAttribute('deleted_at')));
+  su.delete();
+  check('still one (soft) row', SUser.withTrashed().count() === 1, String(SUser.withTrashed().count()));
+  check('forceDelete removes row', su.forceDelete() === 1, '');
+  check('forceDelete empties table', SUser.withTrashed().count() === 0, String(SUser.withTrashed().count()));
+
+  // Eager loading + withCount — fresh DB, independent ids.
+  const edb = new Database(':memory:');
+  edb.exec('create table users(id integer primary key, name text, active integer default 1)');
+  edb.exec('create table posts(id integer primary key, user_id integer, title text, views integer default 0)');
+  class EUser extends Model { static get table() { return 'users'; } posts() { return this.hasMany(EPost, 'user_id'); } }
+  class EPost extends Model { static get table() { return 'posts'; } user() { return this.belongsTo(EUser, 'user_id'); } }
+  EUser.setDatabase(edb); EPost.setDatabase(edb);
+  const a = EUser.create({ name: 'a', active: 1 });
+  const b = EUser.create({ name: 'b', active: 1 });
+  a.posts().create({ title: 'p1', views: 1 });
+  a.posts().create({ title: 'p2', views: 2 });
+  const users = EUser.with('posts').orderBy('id', 'asc').get();
+  const ua = users.find((x) => x.name === 'a');
+  const ub = users.find((x) => x.name === 'b');
+  check('eager hasMany loaded', ua.getAttribute('posts').length === 2, String(ua.getAttribute('posts').length));
+  check('eager hasMany hydrated', ua.getAttribute('posts')[0] instanceof EPost, '');
+  check('eager hasMany empty relation', ub.getAttribute('posts').length === 0, String(ub.getAttribute('posts').length));
+  const counted = EUser.with('posts').withCount('posts').get();
+  check('withCount a', counted.find((x) => x.name === 'a').getAttribute('posts_count') === 2, '');
+  check('withCount b', counted.find((x) => x.name === 'b').getAttribute('posts_count') === 0, '');
+  const posts = EPost.with('user').orderBy('id', 'asc').get();
+  check('eager belongsTo hydrated', posts.every((p) => p.getAttribute('user') instanceof EUser), '');
+
+  cdb.close(); sdb.close(); edb.close();
+}
+
+/* ------------------------------------------------------------------ */
 section('view engine');
 /* ------------------------------------------------------------------ */
 {
