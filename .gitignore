@@ -14,3 +14,4 @@ qr.txt
 .bisect*.js
 .dbprobe*.js
 .smoke*.js
+.block-*.js
