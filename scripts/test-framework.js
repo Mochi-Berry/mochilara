@@ -2819,9 +2819,9 @@ section('group I: Arr parity sweep + Str text polish');
     check('title still works on spaces', Str.title('hello world') === 'Hello World', Str.title('hello world'));
 
     check('afterLast takes the tail after the LAST match', Str.afterLast('a/b/c/d', '/') === 'd', Str.afterLast('a/b/c/d', '/'));
-    check('afterLast empty when absent', Str.afterLast('a/b', 'x') === '', '');
+    check('afterLast returns subject when absent', Str.afterLast('a/b', 'x') === 'a/b', 'a/b');
     check('beforeLast takes the head before the LAST match', Str.beforeLast('a/b/c/d', '/') === 'a/b/c', '');
-    check('beforeLast empty when absent', Str.beforeLast('a/b', 'x') === '', '');
+    check('beforeLast returns subject when absent', Str.beforeLast('a/b', 'x') === 'a/b', 'a/b');
     check('between spans the FIRST from and the LAST to', Str.between('{a}{b}{c}', '{', '}') === 'a}{b}{c',
       Str.between('{a}{b}{c}', '{', '}'));
     check('between guards an empty separator', Str.between('abc', '', 'c') === 'abc', '');
@@ -2869,6 +2869,213 @@ section('group I: Arr parity sweep + Str text polish');
     check('str().apa() chains', str('of mice').apa().toString() === 'Of Mice', str('of mice').apa().toString());
     check('str().isAscii() answers on the object', str('ok').isAscii() === true && str('é').isAscii() === false, '');
   }
+}
+
+
+/* ------------------------------------------------------------------ */
+section('group J: Collection window ops + Str parity (Laravel suite vectors)');
+/* ------------------------------------------------------------------ */
+/*
+ * Vectors taken from the REAL Laravel 12.x suite:
+ * tests/Support/SupportCollectionTest.php, SupportStrTest.php,
+ * SupportStringableTest.php — semantics read from src/Illuminate/Support
+ * and src/Illuminate/Collections before porting.  Where the port makes a
+ * documented JS-idiom choice (e.g. a PHP assoc array surfaces as a single
+ * object item, and missing positions report -1 instead of false) the check
+ * asserts the PORT's contract, called out below.
+ */
+{
+  const chunkVals = (c) => c.map((g) => g.all()).all();
+
+  // ---- duplicates (loose == / strict === with value-order array equality) ----
+  check('duplicates primitives+null', JSON.stringify(collect([1, 2, 1, 'laravel', null, 'laravel', 'php', null]).duplicates().all()) === JSON.stringify([{2:1, 5:'laravel', 7:null}]), JSON.stringify(collect([1, 2, 1, 'laravel', null, 'laravel', 'php', null]).duplicates().all()));
+  check('duplicates loose array-vs-null', JSON.stringify(collect([2, '2', [], null]).duplicates().all()) === JSON.stringify([{1:'2'}]), JSON.stringify(collect([2, '2', [], null]).duplicates().all()));
+  check('duplicates mix primitives', JSON.stringify(collect([1, '2', ['laravel'], ['laravel'], null, '2']).duplicates().all()) === JSON.stringify([{3:['laravel'], 5:'2'}]), JSON.stringify(collect([1, '2', ['laravel'], ['laravel'], null, '2']).duplicates().all()));
+  check('duplicatesStrict', JSON.stringify(collect([1, 2, 1, 'laravel', null, 'laravel', 'php', null]).duplicatesStrict().all()) === JSON.stringify([{2:1, 5:'laravel', 7:null}]), JSON.stringify(collect([1, 2, 1, 'laravel', null, 'laravel', 'php', null]).duplicatesStrict().all()));
+  check('duplicatesStrict loose empty', JSON.stringify(collect([2, '2', [], null]).duplicatesStrict().all()) === JSON.stringify([{}]), JSON.stringify(collect([2, '2', [], null]).duplicatesStrict().all()));
+  check('duplicatesStrict mix primitives', JSON.stringify(collect([1, '2', ['laravel'], ['laravel'], null, '2']).duplicatesStrict().all()) === JSON.stringify([{3:['laravel'], 5:'2'}]), JSON.stringify(collect([1, '2', ['laravel'], ['laravel'], null, '2']).duplicatesStrict().all()));
+  check('duplicates by key', JSON.stringify(collect([{framework:'vue'},{framework:'laravel'},{framework:'laravel'}]).duplicates('framework').all()) === JSON.stringify([{2:'laravel'}]), JSON.stringify(collect([{framework:'vue'},{framework:'laravel'},{framework:'laravel'}]).duplicates('framework').all()));
+  check('duplicates by key strict', JSON.stringify(collect([{Framework:'vue'},{framework:'vue'},{Framework:'vue'}]).duplicates('Framework', true).all()) === JSON.stringify([{2:'vue'}]), JSON.stringify(collect([{Framework:'vue'},{framework:'vue'},{Framework:'vue'}]).duplicates('Framework', true).all()));
+
+  // ---- whereIn / whereInStrict / whereNotIn(Strict) ----
+  {
+    const wc = collect([{v:1},{v:2},{v:3},{v:'3'},{v:4}]);
+    check('whereIn loose matches coercion', JSON.stringify(wc.whereIn('v',[1,3]).values().all()) === JSON.stringify([{v:1},{v:3},{v:'3'}]), JSON.stringify(wc.whereIn('v',[1,3]).values().all()));
+    check('whereInStrict is ===', JSON.stringify(wc.whereInStrict('v',[1,3]).values().all()) === JSON.stringify([{v:1},{v:3}]), JSON.stringify(wc.whereInStrict('v',[1,3]).values().all()));
+    check('whereNotIn', JSON.stringify(wc.whereNotIn('v',[1,3]).values().all()) === JSON.stringify([{v:2},{v:4}]), JSON.stringify(wc.whereNotIn('v',[1,3]).values().all()));
+    check('whereNotInStrict', JSON.stringify(wc.whereNotInStrict('v',[1,3]).values().all()) === JSON.stringify([{v:2},{v:'3'},{v:4}]), JSON.stringify(wc.whereNotInStrict('v',[1,3]).values().all()));
+  }
+
+  // ---- value() — data_has semantics (null/'' /0 count as present) ----
+  {
+    const vc = collect([{id:1,name:'Hello'},{id:2,name:'World'}]);
+    check('value name', JSON.stringify(vc.value('name')) === JSON.stringify('Hello'), JSON.stringify(vc.value('name')));
+    check('value after where', JSON.stringify(vc.where('id',2).value('name')) === JSON.stringify('World'), JSON.stringify(vc.where('id',2).value('name')));
+    const pc = collect([{id:1,pivot:{value:'foo'}},{id:2,pivot:{value:'bar'}}]);
+    check('value nested pivot', JSON.stringify(pc.value('pivot')) === JSON.stringify({value:'foo'}), JSON.stringify(pc.value('pivot')));
+    check('value dotted pivot.value', JSON.stringify(pc.value('pivot.value')) === JSON.stringify('foo'), JSON.stringify(pc.value('pivot.value')));
+    check('value where nested', JSON.stringify(pc.where('id',2).value('pivot.value')) === JSON.stringify('bar'), JSON.stringify(pc.where('id',2).value('pivot.value')));
+    check('value keeps 0', JSON.stringify(collect([{id:1,balance:0},{id:2,balance:200}]).value('balance')) === JSON.stringify(0), JSON.stringify(collect([{id:1,balance:0},{id:2,balance:200}]).value('balance')));
+    check('value keeps empty string', JSON.stringify(collect([{id:1,balance:''},{id:2,balance:200}]).value('balance')) === JSON.stringify(''), JSON.stringify(collect([{id:1,balance:''},{id:2,balance:200}]).value('balance')));
+    check('value keeps null', JSON.stringify(collect([{id:1,balance:null},{id:2,balance:200}]).value('balance')) === JSON.stringify(null), JSON.stringify(collect([{id:1,balance:null},{id:2,balance:200}]).value('balance')));
+    check('value skips missing key', JSON.stringify(collect([{id:1},{id:2,balance:200}]).value('balance')) === JSON.stringify(200), JSON.stringify(collect([{id:1},{id:2,balance:200}]).value('balance')));
+    check('value missing-then-0', JSON.stringify(collect([{id:1},{id:2,balance:0},{id:3,balance:200}]).value('balance')) === JSON.stringify(0), JSON.stringify(collect([{id:1},{id:2,balance:0},{id:3,balance:200}]).value('balance')));
+    check('value empty-then-value', JSON.stringify(collect([{id:1},{id:2,balance:''},{id:3,balance:200}]).value('balance')) === JSON.stringify(''), JSON.stringify(collect([{id:1},{id:2,balance:''},{id:3,balance:200}]).value('balance')));
+    check('value nested 0', JSON.stringify(collect([{id:1},{id:2,balance:{currency:'USD',value:0}},{id:3,balance:{currency:'USD',value:200}}]).value('balance.value')) === JSON.stringify(0), JSON.stringify(collect([{id:1},{id:2,balance:{currency:'USD',value:0}},{id:3,balance:{currency:'USD',value:200}}]).value('balance.value')));
+  }
+
+  // ---- shift / pop (mutating windows) ----
+  {
+    const c = collect(['foo','bar','baz']);
+    const popped = c.pop(2);
+    check('pop(2) removes from the tail', JSON.stringify(popped.all()) === JSON.stringify(['baz','bar']), JSON.stringify(popped.all()));
+    check('pop(2) leaves the head', JSON.stringify(c.all()) === JSON.stringify(['foo']), JSON.stringify(c.all()));
+  }
+  check('pop(6) oversized returns all reversed', JSON.stringify(collect(['foo','bar','baz']).pop(6).all()) === JSON.stringify(['baz','bar','foo']), JSON.stringify(collect(['foo','bar','baz']).pop(6).all()));
+  {
+    const s = collect(['Taylor','Otwell']);
+    const _f1 = s.shift();
+    check('shift single first', JSON.stringify(_f1) === JSON.stringify('Taylor'), JSON.stringify(_f1));
+    const _f2 = s.first();
+    check('shift then first is next', JSON.stringify(_f2) === JSON.stringify('Otwell'), JSON.stringify(_f2));
+    const _f3 = s.shift();
+    check('shift single second', JSON.stringify(_f3) === JSON.stringify('Otwell'), JSON.stringify(_f3));
+    const _f4 = s.first();
+    check('shift on exhausted', JSON.stringify(_f4) === JSON.stringify(undefined), JSON.stringify(_f4));
+  }
+  {
+    const sh = collect(['foo','bar','baz']);
+    const _s2 = sh.shift(2);
+    check('shift(2) removes from the head', JSON.stringify(_s2.all()) === JSON.stringify(['foo','bar']), JSON.stringify(_s2.all()));
+    const _s3 = sh.first();
+    check('shift(2) leaves the tail', JSON.stringify(_s3) === JSON.stringify('baz'), JSON.stringify(_s3));
+  }
+  check('shift(6) oversized returns all', JSON.stringify(collect(['foo','bar','baz']).shift(6).all()) === JSON.stringify(['foo','bar','baz']), JSON.stringify(collect(['foo','bar','baz']).shift(6).all()));
+  {
+    const sz = collect(['foo','bar','baz']);
+    const shifted0 = sz.shift(0);
+    check('shift(0) returns an empty collection', JSON.stringify(shifted0.all()) === JSON.stringify([]), JSON.stringify(shifted0.all()));
+    check('shift(0) does not mutate', JSON.stringify(sz.all()) === JSON.stringify(['foo','bar','baz']), JSON.stringify(sz.all()));
+  }
+  { let _th = null; try { collect(['foo','bar','baz']).shift(-1); } catch (e) { _th = String(e.message); } check('shift(-1) throws', _th !== null && /less than zero/.test(_th), _th === null ? 'no throw' : _th); }
+  check('shift on empty returns undefined', JSON.stringify(collect([]).shift()) === JSON.stringify(undefined), JSON.stringify(collect([]).shift()));
+
+  // ---- sliding (Laravel window formula: floor((n-size)/step)+1) ----
+  check('sliding times(0)', JSON.stringify(chunkVals(collect([]).sliding())) === JSON.stringify([]), JSON.stringify(chunkVals(collect([]).sliding())));
+  check('sliding times(1)', JSON.stringify(chunkVals(collect([1]).sliding())) === JSON.stringify([]), JSON.stringify(chunkVals(collect([1]).sliding())));
+  check('sliding times(2)', JSON.stringify(chunkVals(collect([1,2]).sliding())) === JSON.stringify([[1,2]]), JSON.stringify(chunkVals(collect([1,2]).sliding())));
+  check('sliding times(3)', JSON.stringify(chunkVals(collect([1,2,3]).sliding())) === JSON.stringify([[1,2],[2,3]]), JSON.stringify(chunkVals(collect([1,2,3]).sliding())));
+  check('sliding step3 t1', JSON.stringify(chunkVals(collect([1]).sliding(2,3))) === JSON.stringify([]), JSON.stringify(chunkVals(collect([1]).sliding(2,3))));
+  check('sliding step3 t2', JSON.stringify(chunkVals(collect([1,2]).sliding(2,3))) === JSON.stringify([[1,2]]), JSON.stringify(chunkVals(collect([1,2]).sliding(2,3))));
+  check('sliding step3 t5', JSON.stringify(chunkVals(collect([1,2,3,4,5]).sliding(2,3))) === JSON.stringify([[1,2],[4,5]]), JSON.stringify(chunkVals(collect([1,2,3,4,5]).sliding(2,3))));
+  check('sliding size3 step1 t3', JSON.stringify(chunkVals(collect([1,2,3]).sliding(3))) === JSON.stringify([[1,2,3]]), JSON.stringify(chunkVals(collect([1,2,3]).sliding(3))));
+  check('sliding size3 step1 t4', JSON.stringify(chunkVals(collect([1,2,3,4]).sliding(3))) === JSON.stringify([[1,2,3],[2,3,4]]), JSON.stringify(chunkVals(collect([1,2,3,4]).sliding(3))));
+  check('sliding size3 step2 t5', JSON.stringify(chunkVals(collect([1,2,3,4,5]).sliding(3,2))) === JSON.stringify([[1,2,3],[3,4,5]]), JSON.stringify(chunkVals(collect([1,2,3,4,5]).sliding(3,2))));
+  { let _th = null; try { collect([1]).sliding(0,1); } catch (e) { _th = String(e.message); } check('sliding size0 throws', _th !== null && /Size value must be at least 1/.test(_th), _th === null ? 'no throw' : _th); }
+  { let _th = null; try { collect([1]).sliding(-1,1); } catch (e) { _th = String(e.message); } check('sliding size-1 throws', _th !== null && /Size value must be at least 1/.test(_th), _th === null ? 'no throw' : _th); }
+
+  // ---- skipUntil / skipWhile / takeUntil / takeWhile ----
+  {
+    const d = collect([1,1,2,2,3,3,4,4]);
+    check('skipUntil first 1', JSON.stringify(d.skipUntil(1).values().all()) === JSON.stringify([1,1,2,2,3,3,4,4]), JSON.stringify(d.skipUntil(1).values().all()));
+    check('skipUntil 3', JSON.stringify(d.skipUntil(3).values().all()) === JSON.stringify([3,3,4,4]), JSON.stringify(d.skipUntil(3).values().all()));
+    check('skipUntil unmet', JSON.stringify(d.skipUntil(5).values().all()) === JSON.stringify([]), JSON.stringify(d.skipUntil(5).values().all()));
+    check('skipWhile 1', JSON.stringify(d.skipWhile(1).values().all()) === JSON.stringify([2,2,3,3,4,4]), JSON.stringify(d.skipWhile(1).values().all()));
+    check('skipWhile 5 unmet', JSON.stringify(d.skipWhile(5).values().all()) === JSON.stringify([1,1,2,2,3,3,4,4]), JSON.stringify(d.skipWhile(5).values().all()));
+    check('skipWhile 2 (first is 1, keeps all)', JSON.stringify(d.skipWhile(2).values().all()) === JSON.stringify([1,1,2,2,3,3,4,4]), JSON.stringify(d.skipWhile(2).values().all()));
+    check('skipWhile cb >=2 (first is 1, keeps all)', JSON.stringify(d.skipWhile((v)=>v>=2).values().all()) === JSON.stringify([1,1,2,2,3,3,4,4]), JSON.stringify(d.skipWhile((v)=>v>=2).values().all()));
+    check('skipWhile cb <3', JSON.stringify(d.skipWhile((v)=>v<3).values().all()) === JSON.stringify([3,3,4,4]), JSON.stringify(d.skipWhile((v)=>v<3).values().all()));
+  }
+  check('takeUntil value', JSON.stringify(collect([1,2,3,4]).takeUntil(3).all()) === JSON.stringify([1,2]), JSON.stringify(collect([1,2,3,4]).takeUntil(3).all()));
+  check('takeUntil callback', JSON.stringify(collect([1,2,3,4]).takeUntil((v)=>v>=3).all()) === JSON.stringify([1,2]), JSON.stringify(collect([1,2,3,4]).takeUntil((v)=>v>=3).all()));
+  check('takeUntil unmet returns all', JSON.stringify(collect([1,2,3,4]).takeUntil(99).all()) === JSON.stringify([1,2,3,4]), JSON.stringify(collect([1,2,3,4]).takeUntil(99).all()));
+  check('takeWhile value', JSON.stringify(collect([1,1,2,2,3,3]).takeWhile(1).all()) === JSON.stringify([1,1]), JSON.stringify(collect([1,1,2,2,3,3]).takeWhile(1).all()));
+  check('takeWhile callback', JSON.stringify(collect([1,2,3,4]).takeWhile((v)=>v<3).all()) === JSON.stringify([1,2]), JSON.stringify(collect([1,2,3,4]).takeWhile((v)=>v<3).all()));
+  check('takeWhile unmet value', JSON.stringify(collect([1,1,2,2,3,3]).takeWhile(2).all()) === JSON.stringify([]), JSON.stringify(collect([1,1,2,2,3,3]).takeWhile(2).all()));
+  check('takeWhile unmet cb', JSON.stringify(collect([1,1,2,2,3,3]).takeWhile((v)=>v==99).all()) === JSON.stringify([]), JSON.stringify(collect([1,1,2,2,3,3]).takeWhile((v)=>v==99).all()));
+
+  // ---- split / splitIn ----
+  check('split divisible', JSON.stringify(chunkVals(collect(['a','b','c','d']).split(2))) === JSON.stringify([['a','b'],['c','d']]), JSON.stringify(chunkVals(collect(['a','b','c','d']).split(2))));
+  check('split 10 into 2', JSON.stringify(chunkVals(collect([1,2,3,4,5,6,7,8,9,10]).split(2))) === JSON.stringify([[1,2,3,4,5],[6,7,8,9,10]]), JSON.stringify(chunkVals(collect([1,2,3,4,5,6,7,8,9,10]).split(2))));
+  check('split undivisible', JSON.stringify(chunkVals(collect(['a','b','c']).split(2))) === JSON.stringify([['a','b'],['c']]), JSON.stringify(chunkVals(collect(['a','b','c']).split(2))));
+  check('split count less than divisor', JSON.stringify(chunkVals(collect(['a']).split(2))) === JSON.stringify([['a']]), JSON.stringify(chunkVals(collect(['a']).split(2))));
+  check('split 3-of-4', JSON.stringify(chunkVals(collect(['a','b','c','d']).split(3))) === JSON.stringify([['a','b'],['c'],['d']]), JSON.stringify(chunkVals(collect(['a','b','c','d']).split(3))));
+  check('split 3-of-5', JSON.stringify(chunkVals(collect(['a','b','c','d','e']).split(3))) === JSON.stringify([['a','b'],['c','d'],['e']]), JSON.stringify(chunkVals(collect(['a','b','c','d','e']).split(3))));
+  check('splitIn 10 into 3', JSON.stringify(chunkVals(collect([1,2,3,4,5,6,7,8,9,10]).splitIn(3))) === JSON.stringify([[1,2,3,4],[5,6,7,8],[9,10]]), JSON.stringify(chunkVals(collect([1,2,3,4,5,6,7,8,9,10]).splitIn(3))));
+  { let _th = null; try { collect([1,2,3]).split(0); } catch (e) { _th = String(e.message); } check('split(0) throws', _th !== null && /Number of groups must be at least 1/.test(_th), _th === null ? 'no throw' : _th); }
+  { let _th = null; try { collect([1,2,3]).split(-1); } catch (e) { _th = String(e.message); } check('split(-1) throws', _th !== null && /Number of groups must be at least 1/.test(_th), _th === null ? 'no throw' : _th); }
+  { let _th = null; try { collect([1,2,3]).splitIn(0); } catch (e) { _th = String(e.message); } check('splitIn(0) throws', _th !== null && /Number of groups must be at least 1/.test(_th), _th === null ? 'no throw' : _th); }
+  { let _th = null; try { collect([1,2,3]).splitIn(-1); } catch (e) { _th = String(e.message); } check('splitIn(-1) throws', _th !== null && /Number of groups must be at least 1/.test(_th), _th === null ? 'no throw' : _th); }
+
+  // ---- chunkWhile ----
+  check('chunkWhile equal elements', JSON.stringify(chunkVals(collect(['A','A','B','B','C','C','C']).chunkWhile((c,k,ch)=>ch.last()===c))) === JSON.stringify([['A','A'],['B','B'],['C','C','C']]), JSON.stringify(chunkVals(collect(['A','A','B','B','C','C','C']).chunkWhile((c,k,ch)=>ch.last()===c))));
+  check('chunkWhile increasing', JSON.stringify(chunkVals(collect([1,4,9,10,11,12,15,16,19,20,21]).chunkWhile((c,k,ch)=>ch.last()+1==c))) === JSON.stringify([[1],[4],[9,10,11,12],[15,16],[19,20,21]]), JSON.stringify(chunkVals(collect([1,4,9,10,11,12,15,16,19,20,21]).chunkWhile((c,k,ch)=>ch.last()+1==c))));
+
+  // ---- eachSpread / mapSpread / mapWithKeys / mapToGroups / flatMap ----
+  {
+    const sp = collect([[1,'a'],[2,'b']]);
+    const r1 = []; sp.eachSpread((n,ch)=>r1.push([n,ch]));
+    check('eachSpread spreads chunk', JSON.stringify(r1) === JSON.stringify([[1,'a'],[2,'b']]), JSON.stringify(r1));
+    const r2 = []; sp.eachSpread((n,ch,k)=>r2.push([n,ch,k]));
+    check('eachSpread key is last arg', JSON.stringify(r2) === JSON.stringify([[1,'a',0],[2,'b',1]]), JSON.stringify(r2));
+    check('mapSpread spreads chunk', JSON.stringify(sp.mapSpread((n,ch)=>n+'-'+ch).all()) === JSON.stringify(['1-a','2-b']), JSON.stringify(sp.mapSpread((n,ch)=>n+'-'+ch).all()));
+    check('mapSpread key is last arg', JSON.stringify(sp.mapSpread((n,ch,k)=>n+'-'+ch+'-'+k).all()) === JSON.stringify(['1-a-0','2-b-1']), JSON.stringify(sp.mapSpread((n,ch,k)=>n+'-'+ch+'-'+k).all()));
+    check('mapSpread accepts Collection chunks', JSON.stringify(collect([collect([1,'a']),collect([2,'b'])]).mapSpread((n,ch,k)=>n+'-'+ch+'-'+k).all()) === JSON.stringify(['1-a-0','2-b-1']), JSON.stringify(collect([collect([1,'a']),collect([2,'b'])]).mapSpread((n,ch,k)=>n+'-'+ch+'-'+k).all()));
+  }
+  check('mapWithKeys tuple pairs', JSON.stringify(collect([{name:'Blastoise',type:'Water',idx:9},{name:'Charmander',type:'Fire',idx:4},{name:'Dragonair',type:'Dragon',idx:148}]).mapWithKeys((p)=>[p.name,p.type]).all()) === JSON.stringify([{Blastoise:'Water',Charmander:'Fire',Dragonair:'Dragon'}]), JSON.stringify(collect([{name:'Blastoise',type:'Water',idx:9},{name:'Charmander',type:'Fire',idx:4},{name:'Dragonair',type:'Dragon',idx:148}]).mapWithKeys((p)=>[p.name,p.type]).all()));
+  check('mapWithKeys object pairs', JSON.stringify(collect([{name:'Blastoise',type:'Water',idx:9},{name:'Charmander',type:'Fire',idx:4}]).mapWithKeys((p)=>({[p.name]:p.type})).all()) === JSON.stringify([{Blastoise:'Water',Charmander:'Fire'}]), JSON.stringify(collect([{name:'Blastoise',type:'Water',idx:9},{name:'Charmander',type:'Fire',idx:4}]).mapWithKeys((p)=>({[p.name]:p.type})).all()));
+  check('mapWithKeys multi-row per item', JSON.stringify(collect([{id:1,name:'A'},{id:2,name:'B'},{id:3,name:'C'}]).mapWithKeys((i)=>({[i.id]:i.name,[i.name]:i.id})).all()) === JSON.stringify([{'1':'A','A':1,'2':'B','B':2,'3':'C','C':3}]), JSON.stringify(collect([{id:1,name:'A'},{id:2,name:'B'},{id:3,name:'C'}]).mapWithKeys((i)=>({[i.id]:i.name,[i.name]:i.id})).all()));
+  check('mapToGroups groups by key', JSON.stringify((() => { const g = collect([{id:1,name:'A'},{id:2,name:'B'},{id:3,name:'C'},{id:4,name:'B'}]).mapToGroups((i)=>[i.name,i.id]); return {A:g.items[0].A.all(),B:g.items[0].B.all(),C:g.items[0].C.all()}; })()) === JSON.stringify({A:[1],B:[2,4],C:[3]}), JSON.stringify((() => { const g = collect([{id:1,name:'A'},{id:2,name:'B'},{id:3,name:'C'},{id:4,name:'B'}]).mapToGroups((i)=>[i.name,i.id]); return {A:g.items[0].A.all(),B:g.items[0].B.all(),C:g.items[0].C.all()}; })()));
+  check('flatMap concatenates', JSON.stringify(collect([{name:'taylor',hobbies:['programming','basketball']},{name:'adam',hobbies:['music','powerlifting']}]).flatMap((p)=>p.hobbies).all()) === JSON.stringify(['programming','basketball','music','powerlifting']), JSON.stringify(collect([{name:'taylor',hobbies:['programming','basketball']},{name:'adam',hobbies:['music','powerlifting']}]).flatMap((p)=>p.hobbies).all()));
+
+  // ---- Str::position (JS: -1 when absent; Laravel yields false) ----
+  check('position finds', JSON.stringify(Str.position('Hello, World!', 'W')) === JSON.stringify(7), JSON.stringify(Str.position('Hello, World!', 'W')));
+  check('position missing is -1', JSON.stringify(Str.position('Hello, World!', 'w')) === JSON.stringify(-1), JSON.stringify(Str.position('Hello, World!', 'w')));
+  check('position with offset', JSON.stringify(Str.position('This is a test string, test again.', 'test', 15)) === JSON.stringify(23), JSON.stringify(Str.position('This is a test string, test again.', 'test', 15)));
+  check('position negative offset from end', JSON.stringify(Str.position('Hello, World!', 'W', -6)) === JSON.stringify(7), JSON.stringify(Str.position('Hello, World!', 'W', -6)));
+  check('position unicode negative', JSON.stringify(Str.position('Äpfel, Birnen und Kirschen', 'Kirschen', -10)) === JSON.stringify(18), JSON.stringify(Str.position('Äpfel, Birnen und Kirschen', 'Kirschen', -10)));
+
+  // ---- Str::remove ----
+  check('remove case-sensitive', JSON.stringify([Str.remove('o','Foobar'),Str.remove('bar','Foobar'),Str.remove('F','Foobar'),Str.remove('f','Foobar'),Str.remove('f','Foobar',false)]) === JSON.stringify(['Fbar','Foo','oobar','Foobar','oobar']), JSON.stringify([Str.remove('o','Foobar'),Str.remove('bar','Foobar'),Str.remove('F','Foobar'),Str.remove('f','Foobar'),Str.remove('f','Foobar',false)]));
+  check('remove list of needles', JSON.stringify([Str.remove(['o','a'],'Foobar'),Str.remove(['f','b'],'Foobar'),Str.remove(['f','b'],'Foobar',false),Str.remove(['f','|'],'Foo|bar')]) === JSON.stringify(['Fbr','Fooar','ooar','Foobar']), JSON.stringify([Str.remove(['o','a'],'Foobar'),Str.remove(['f','b'],'Foobar'),Str.remove(['f','b'],'Foobar',false),Str.remove(['f','|'],'Foo|bar')]));
+
+  // ---- Str::reverse / take / swap / excerpt ----
+  check('reverse multi-byte', JSON.stringify([Str.reverse('raBooF'),Str.reverse('őtüzsineT'),Str.reverse('☆etyBitluM❤')]) === JSON.stringify(['FooBar','Teniszütő','❤MultiByte☆']), JSON.stringify([Str.reverse('raBooF'),Str.reverse('őtüzsineT'),Str.reverse('☆etyBitluM❤')]));
+  check('take window', JSON.stringify([Str.take('abcdef',2),Str.take('abcdef',-2),Str.take('abcdef',0),Str.take('',2),Str.take('abcdef',10),Str.take('abcdef',6),Str.take('üöä',1)]) === JSON.stringify(['ab','ef','','','abcdef','abcdef','ü']), JSON.stringify([Str.take('abcdef',2),Str.take('abcdef',-2),Str.take('abcdef',0),Str.take('',2),Str.take('abcdef',10),Str.take('abcdef',6),Str.take('üöä',1)]));
+  check('swap is strtr', JSON.stringify([Str.swap({PHP:'PHP 8',awesome:'fantastic'},'PHP is awesome'),Str.swap({'ⓐⓑ':'baz'},'foo bar ⓐⓑ')]) === JSON.stringify(['PHP 8 is fantastic','foo bar baz']), JSON.stringify([Str.swap({PHP:'PHP 8',awesome:'fantastic'},'PHP is awesome'),Str.swap({'ⓐⓑ':'baz'},'foo bar ⓐⓑ')]));
+  check('excerpt radius', JSON.stringify(Str.excerpt('This is a beautiful morning','beautiful',{radius:5})) === JSON.stringify('...is a beautiful morn...'), JSON.stringify(Str.excerpt('This is a beautiful morning','beautiful',{radius:5})));
+
+  // ---- Str::wordWrap (PHP wordwrap port) ----
+  check('wordWrap basic', JSON.stringify([Str.wordWrap('Hello World',3,'<br />'),Str.wordWrap('Hello World',3,'<br />',true),Str.wordWrap('❤Multi Byte☆❤☆❤☆❤',3,'<br />')]) === JSON.stringify(['Hello<br />World','Hel<br />lo<br />Wor<br />ld','❤Multi<br />Byte☆❤☆❤☆❤']), JSON.stringify([Str.wordWrap('Hello World',3,'<br />'),Str.wordWrap('Hello World',3,'<br />',true),Str.wordWrap('❤Multi Byte☆❤☆❤☆❤',3,'<br />')]));
+
+  // ---- Str::replaceArray / replaceFirst / replaceLast / replaceMatches ----
+  check('replaceArray pool', JSON.stringify([Str.replaceArray('?',['foo','bar','baz'],'?/?/?'),Str.replaceArray('?',['foo','bar','baz'],'?/?/?/?'),Str.replaceArray('?',['foo','bar','baz'],'?/?'),Str.replaceArray('x',['foo','bar','baz'],'?/?/?'),Str.replaceArray('?',['foo?','bar','baz'],'?/?/?'),Str.replaceArray('?',{1:'foo',2:'bar'},'?/?'),Str.replaceArray('?',{x:'foo',y:'bar'},'?/?'),Str.replaceArray('?',[{foo:'bar'}],'?')]) === JSON.stringify(['foo/bar/baz','foo/bar/baz/?','foo/bar','?/?/?','foo?/bar/baz','foo/bar','foo/bar','?']), JSON.stringify([Str.replaceArray('?',['foo','bar','baz'],'?/?/?'),Str.replaceArray('?',['foo','bar','baz'],'?/?/?/?'),Str.replaceArray('?',['foo','bar','baz'],'?/?'),Str.replaceArray('x',['foo','bar','baz'],'?/?/?'),Str.replaceArray('?',['foo?','bar','baz'],'?/?/?'),Str.replaceArray('?',{1:'foo',2:'bar'},'?/?'),Str.replaceArray('?',{x:'foo',y:'bar'},'?/?'),Str.replaceArray('?',[{foo:'bar'}],'?')]));
+  check('replaceFirst', JSON.stringify([Str.replaceFirst('bar','qux','foobar foobar'),Str.replaceFirst('bar?','qux?','foo/bar? foo/bar?'),Str.replaceFirst('bar','','foobar foobar'),Str.replaceFirst('xxx','yyy','foobar foobar'),Str.replaceFirst('','yyy','foobar foobar'),Str.replaceFirst(0,'1','0'),Str.replaceFirst('ö','xxx','Jönköping Malmö'),Str.replaceFirst('','yyy','Jönköping Malmö')]) === JSON.stringify(['fooqux foobar','foo/qux? foo/bar?','foo foobar','foobar foobar','foobar foobar','1','Jxxxnköping Malmö','Jönköping Malmö']), JSON.stringify([Str.replaceFirst('bar','qux','foobar foobar'),Str.replaceFirst('bar?','qux?','foo/bar? foo/bar?'),Str.replaceFirst('bar','','foobar foobar'),Str.replaceFirst('xxx','yyy','foobar foobar'),Str.replaceFirst('','yyy','foobar foobar'),Str.replaceFirst(0,'1','0'),Str.replaceFirst('ö','xxx','Jönköping Malmö'),Str.replaceFirst('','yyy','Jönköping Malmö')]));
+  check('replaceLast', JSON.stringify([Str.replaceLast('bar','qux','foobar foobar'),Str.replaceLast('bar?','qux?','foo/bar? foo/bar?'),Str.replaceLast('bar','','foobar foobar'),Str.replaceLast('xxx','yyy','foobar foobar'),Str.replaceLast('','yyy','foobar foobar'),Str.replaceLast('ö','xxx','Malmö Jönköping'),Str.replaceLast('','yyy','Malmö Jönköping')]) === JSON.stringify(['foobar fooqux','foo/bar? foo/qux?','foobar foo','foobar foobar','foobar foobar','Malmö Jönkxxxping','Malmö Jönköping']), JSON.stringify([Str.replaceLast('bar','qux','foobar foobar'),Str.replaceLast('bar?','qux?','foo/bar? foo/bar?'),Str.replaceLast('bar','','foobar foobar'),Str.replaceLast('xxx','yyy','foobar foobar'),Str.replaceLast('','yyy','foobar foobar'),Str.replaceLast('ö','xxx','Malmö Jönköping'),Str.replaceLast('','yyy','Malmö Jönköping')]));
+  check('replaceMatches', JSON.stringify([Str.replaceMatches('/baz/','bar','foo baz bar'),Str.replaceMatches('/404/','found','foo baz baz'),Str.replaceMatches(['/bar/','/baz/'],['XXX','YYY'],'foo bar baz'),Str.replaceMatches('/ba(.)/',(m)=>'ba'+m[1].toUpperCase(),'foo baz bar'),Str.replaceMatches('/(\\d+)/',(m)=>m[1]*2,'foo 123 bar 456'),Str.replaceMatches('/ba(.)/','ba$1','foo baz baz',1),Str.replaceMatches('/ba(.)/',(m)=>'ba'+m[1].toUpperCase(),'foo baz baz bar',1)]) === JSON.stringify(['foo bar bar','foo baz baz','foo XXX YYY','foo baZ baR','foo 246 bar 912','foo baz baz','foo baZ baz bar']), JSON.stringify([Str.replaceMatches('/baz/','bar','foo baz bar'),Str.replaceMatches('/404/','found','foo baz baz'),Str.replaceMatches(['/bar/','/baz/'],['XXX','YYY'],'foo bar baz'),Str.replaceMatches('/ba(.)/',(m)=>'ba'+m[1].toUpperCase(),'foo baz bar'),Str.replaceMatches('/(\\d+)/',(m)=>m[1]*2,'foo 123 bar 456'),Str.replaceMatches('/ba(.)/','ba$1','foo baz baz',1),Str.replaceMatches('/ba(.)/',(m)=>'ba'+m[1].toUpperCase(),'foo baz baz bar',1)]));
+
+  // ---- Str::squish (fillers U+3164/U+1160 count as space) ----
+  check('squish whitespace runs', JSON.stringify([Str.squish(' words  with   spaces '),Str.squish('words\t\twith\n\nspaces'),Str.squish('    words    with    spaces    '),Str.squish('  123  '),Str.squish('だ'),Str.squish('ム'),Str.squish('  だ  '),Str.squish('  ム  '),Str.squish('laravelㅤㅤㅤphpㅤframework'),Str.squish('laravelᅠᅠᅠᅠᅠᅠᅠᅠᅠᅠphpᅠᅠframework')]) === JSON.stringify(['words with spaces','words with spaces','words with spaces','123','だ','ム','だ','ム','laravel php framework','laravel php framework']), JSON.stringify([Str.squish(' words  with   spaces '),Str.squish('words\t\twith\n\nspaces'),Str.squish('    words    with    spaces    '),Str.squish('  123  '),Str.squish('だ'),Str.squish('ム'),Str.squish('  だ  '),Str.squish('  ム  '),Str.squish('laravelㅤㅤㅤphpㅤframework'),Str.squish('laravelᅠᅠᅠᅠᅠᅠᅠᅠᅠᅠphpᅠᅠframework')]));
+  check('squish trims BOM edges', JSON.stringify(Str.squish('\ufeff  ム \ufeff\ufeff  \ufeff')) === JSON.stringify('ム'), JSON.stringify(Str.squish('\ufeff  ム \ufeff\ufeff  \ufeff')));
+
+  // ---- Str::substrCount (negative offset/length, PHP semantics) ----
+  check('substrCount negative window', JSON.stringify([Str.substrCount('laravelPHPFramework','a'),Str.substrCount('laravelPHPFramework','z'),Str.substrCount('laravelPHPFramework','l',2),Str.substrCount('laravelPHPFramework','a',1,2),Str.substrCount('laravelPHPFramework','a',1,-2),Str.substrCount('laravelPHPFramework','a',-10,-3),Str.substrCount('laravelPHPFramework','k',-1)]) === JSON.stringify([3,0,1,1,3,1,1]), JSON.stringify([Str.substrCount('laravelPHPFramework','a'),Str.substrCount('laravelPHPFramework','z'),Str.substrCount('laravelPHPFramework','l',2),Str.substrCount('laravelPHPFramework','a',1,2),Str.substrCount('laravelPHPFramework','a',1,-2),Str.substrCount('laravelPHPFramework','a',-10,-3),Str.substrCount('laravelPHPFramework','k',-1)]));
+
+  // ---- Stringable chains ----
+  check('str().split()', JSON.stringify(str('foo-bar').split('-').all()) === JSON.stringify(['foo','bar']), JSON.stringify(str('foo-bar').split('-').all()));
+  check('str().squish()', JSON.stringify(str(' squish   me ').squish().toString()) === JSON.stringify('squish me'), JSON.stringify(str(' squish   me ').squish().toString()));
+  check('str().reverse()', JSON.stringify(str('raBooF').reverse().toString()) === JSON.stringify('FooBar'), JSON.stringify(str('raBooF').reverse().toString()));
+  check('str().take()', JSON.stringify([str('abcdef').take(2).toString(), str('abcdef').take(-2).toString()]) === JSON.stringify(['ab','ef']), JSON.stringify([str('abcdef').take(2).toString(), str('abcdef').take(-2).toString()]));
+  check('str().position()', JSON.stringify([str('Hello, World!').position('W'), str('Hello, World!').position('w')]) === JSON.stringify([7,-1]), JSON.stringify([str('Hello, World!').position('W'), str('Hello, World!').position('w')]));
+  check('str().remove()', JSON.stringify(str('Foobar').remove('f').toString()) === JSON.stringify('Foobar'), JSON.stringify(str('Foobar').remove('f').toString()));
+  check('str().swap()', JSON.stringify(str('PHP is awesome').swap({PHP:'PHP 8',awesome:'fantastic'}).toString()) === JSON.stringify('PHP 8 is fantastic'), JSON.stringify(str('PHP is awesome').swap({PHP:'PHP 8',awesome:'fantastic'}).toString()));
+  check('str().excerpt()', JSON.stringify(str('This is a beautiful morning').excerpt('beautiful',{radius:5})) === JSON.stringify('...is a beautiful morn...'), JSON.stringify(str('This is a beautiful morning').excerpt('beautiful',{radius:5})));
+  check('str().replaceFirst()', JSON.stringify(str('foobar foobar').replaceFirst('bar','qux').toString()) === JSON.stringify('fooqux foobar'), JSON.stringify(str('foobar foobar').replaceFirst('bar','qux').toString()));
+  check('str().replaceLast()', JSON.stringify(str('foobar foobar').replaceLast('bar','qux').toString()) === JSON.stringify('foobar fooqux'), JSON.stringify(str('foobar foobar').replaceLast('bar','qux').toString()));
+  check('str().replaceArray()', JSON.stringify(str('?/?/?').replaceArray('?',['foo','bar','baz']).toString()) === JSON.stringify('foo/bar/baz'), JSON.stringify(str('?/?/?').replaceArray('?',['foo','bar','baz']).toString()));
+  check('str().replaceMatches()', JSON.stringify(str('Hello world!').replaceMatches('/world/',(m)=>m[0].toUpperCase()).toString()) === JSON.stringify('Hello WORLD!'), JSON.stringify(str('Hello world!').replaceMatches('/world/',(m)=>m[0].toUpperCase()).toString()));
+  check('str().substrCount()', JSON.stringify(str('laravelPHPFramework').substrCount('a')) === JSON.stringify(3), JSON.stringify(str('laravelPHPFramework').substrCount('a')));
+  check('str().between()', JSON.stringify(str('{a}{b}{c}').between('{','}').toString()) === JSON.stringify('a}{b}{c'), JSON.stringify(str('{a}{b}{c}').between('{','}').toString()));
 }
 
 
