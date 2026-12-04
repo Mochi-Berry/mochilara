@@ -161,11 +161,15 @@ The framework ships the helpers Laravel apps reach for every day, shaped the
 same way (parity of form, not a port of PHP code):
 
 - **`Collection` / `collect()`** — map, filter, reduce, sum, count, first,
-  last, pluck, groupBy, sortBy, chunk, ...
-- **`Arr`** — only, except, flatten, get, has, first, last, ...
+  last, pluck, groupBy, sortBy, sortByMany, sortByDesc, chunk, ...
+- **`Arr`** — only, except, flatten, get, has, first, last, divide, ...
 - **`Str` / `str()`** — snake, camel, kebab, slug, title, after, before,
   contains, startsWith, endsWith, limit, words, mask, random (CSPRNG), uuid,
-  ulid, ... plus the fluent `Stringable`.
+  isUuid, orderedUuid, ulid, ... plus the fluent `Stringable`.
+- **`retry()`** — Laravel's attempt-and-backoff helper: `retry(3, cb, 100,
+  when)`, where `100` may be a number or a closure receiving
+  `(attempt, exception)`, and `retry([100, 200], cb)` means the delays are
+  the array and the attempts are its length **+ 1**.
 - **`Model` (Eloquent-shaped)** — `hasMany` / `belongsTo` / `hasOne` /
   `belongsToMany` relations (hydrated, FK auto-injected on `create`),
   local scopes via `Model.scope('name')`, accessors/mutators
@@ -374,7 +378,16 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **747 / 747 checks pass** (current) — the extra 25 cover Group F, Laravel's
+- **803 / 803 checks pass** (current) — the extra 36 cover Group H: the global
+  `retry()` helper (attempt counting, `when()` gating, a closure in the sleep
+  slot receiving `(attempt, exception)`, a backoff *array* meaning `count + 1`
+  attempts, and the real sleep between attempts), `Str::isUuid()` with the
+  version check Laravel added alongside it, `Str::orderedUuid()` (the
+  timestamp-first COMB: 4 seconds bytes + 2 microsecond bytes, verified
+  against ramsey/uuid's own `TimestampFirstCombCodec`), `Arr::divide()`, and
+  `Collection::sortByMany()` / `sortByDesc()` with the `natural` / `numeric` /
+  `string` / `case` flag names.
+- **747 / 747 checks pass** — the extra 25 cover Group F, Laravel's
   session drivers as swappable stores: an in-process `array` driver, a `file`
   driver (one JSON file per session id, garbage-collected by `expires`), and a
   `database` driver over a `sessions` table.  All three are reached through
@@ -449,6 +462,23 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **The MCP server is a JSON-RPC endpoint, not a stdio transport.** There is
   no `--stdio` mode; `mcpRoute()` mounts it on an HTTP route (the same shape
   as `Mcp::web('/mcp')`).
+- **`retry()` is async here, and has to be.** Laravel's `retry()` is a
+  synchronous PHP call; the only sleep on this runtime is the event-loop
+  timer, so the helper returns a Promise and `await`s its callback (a sync
+  callback still works).  The attempt rules are Laravel's: `$times` attempts
+  total, a backoff *array* means `count + 1` attempts with the array as the
+  delays, and `when($exception)` gets the last word on whether a failure is
+  retryable.
+- **`Str::orderedUuid()` follows Ramsey's 48-bit timestamp-first COMB.** The
+  first 6 bytes are the timestamp — 4 big-endian seconds bytes plus 2
+  big-endian microsecond bytes, i.e. `µs mod 65536` — and bytes 6..15 stay the
+  v4 random part, so the version nibble is still byte 6 and the variant nibble
+  byte 8.  Two consequences, both inherent to the format: the microsecond
+  field wraps inside one second (so ids 60 ms and 70 ms apart inside the same
+  second do **not** sort by time), and two ids created in the same microsecond
+  are tied in the timestamp field and order by their entropy.  A `now` in
+  milliseconds is a double, and at ~1.8e12 ms its spacing is ~0.4 µs, so
+  sub-microsecond steps are not expressible.
 - **Session drivers: `array`, `file`, `database` only.** Laravel's `cookie`
   driver is out of scope (it needs the response pipeline to carry signed data),
   and `memcached`/`redis` need native drivers this runtime does not have.

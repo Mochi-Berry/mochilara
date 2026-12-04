@@ -156,6 +156,7 @@ import {
   paginationLinks,
   cursorPaginate,
   cursorPosition,
+  retry,
   SessionManager,
   ArraySessionDriver,
   FileSessionDriver,
@@ -2516,6 +2517,167 @@ section('group F: session drivers (array / file / database) + manager');
     check('facade session without a cookie is fresh', facadeSession().get('facade') === undefined, '');
     registerSessionDriver('array2', () => new ArraySessionDriver());
     check('registerSessionDriver extends the singleton', shared.driver('array2') instanceof ArraySessionDriver, '');
+  }
+}
+
+
+section('group H: retry helper, uuid helpers, Arr::divide, sortByMany');
+/* ------------------------------------------------------------------ */
+{
+  /* ---- retry() ---- */
+  {
+    let attempts = 0;
+    const value = await retry(3, () => {
+      attempts++;
+      if (attempts < 3) throw new Error('boom ' + attempts);
+      return 'ok';
+    }, 5);
+    check('retry succeeds on the third attempt', attempts === 3 && value === 'ok', attempts + '/' + value);
+
+    let spent = 0;
+    let caught = null;
+    const started = Date.now();
+    try {
+      await retry(2, () => { spent++; throw new Error('always'); }, 60);
+    } catch (e) { caught = e; }
+    check('retry gives up after $times attempts', spent === 2 && String(caught && caught.message) === 'always',
+      spent + '/' + String(caught && caught.message));
+    check('retry really slept between attempts', Date.now() - started >= 55, String(Date.now() - started));
+
+    let gated = 0;
+    caught = null;
+    try {
+      await retry(5, () => { gated++; throw new Error('fatal'); }, 0, (ex) => /fatal/.test(ex.message) ? false : true);
+    } catch (e) { caught = e; }
+    check('retry when() can refuse a retry', gated === 1 && String(caught && caught.message) === 'fatal', String(gated));
+
+    const seen = [];
+    caught = null;
+    try {
+      await retry(3, () => { throw new Error('e2'); }, (attempt, exception) => {
+        seen.push(attempt + ':' + String(exception.message));
+        return 0;
+      });
+    } catch (e) { caught = e; }
+    check('retry closure sleep sees (attempt, exception)', seen.length === 2 && seen[0] === '1:e2' && seen[1] === '2:e2',
+      seen.join(','));
+    check('retry rethrows the last error', String(caught && caught.message) === 'e2', String(caught && caught.message));
+
+    let arrayRuns = 0;
+    caught = null;
+    try {
+      await retry([2, 3], () => { arrayRuns++; throw new Error('arr'); }, null);
+    } catch (e) { caught = e; }
+    check('retry backoff array means count+1 attempts', arrayRuns === 3 && String(caught && caught.message) === 'arr',
+      String(arrayRuns));
+
+    const asyncValue = await retry(2, async () => 'from-async');
+    check('retry awaits an async callback', asyncValue === 'from-async', String(asyncValue));
+  }
+
+  /* ---- Str::isUuid ---- */
+  {
+    check('isUuid accepts a generated uuid', Str.isUuid(Str.uuid()), '');
+    check('isUuid accepts the canonical shape', Str.isUuid('3f333df6-90a4-4fda-8dd3-9485d7cee0eb'), '');
+    check('isUuid is case insensitive', Str.isUuid('3F333DF6-90A4-4FDA-8DD3-9485D7CEE0EB'), '');
+    check('isUuid rejects a malformed value', Str.isUuid('not-a-uuid') === false, '');
+    check('isUuid rejects a non-string', Str.isUuid(42) === false, '');
+    check('isUuid honours the requested version', Str.isUuid('3f333df6-90a4-4fda-8dd3-9485d7cee0eb', '4') === true, '');
+    check('isUuid rejects a v7 when v4 was asked', Str.isUuid('018f2f7e-2a7c-7c5c-8d8e-a1b2c3d4e5f6', '4') === false, '');
+  }
+
+  /* ---- Str::orderedUuid ---- */
+  {
+    const stamp = 1_800_000_000_123;
+    const id = Str.orderedUuid(stamp);
+    check('orderedUuid is still a v4 uuid', Str.isUuid(id, '4') === true, id);
+    check('orderedUuid starts with the seconds', id.slice(0, 8) === (Math.floor(stamp / 1000) >>> 0).toString(16).padStart(8, '0'),
+      id.slice(0, 8));
+    check('orderedUuid carries the microseconds', id.slice(9, 13) === ((Math.floor((stamp % 1000) * 1000) >>> 0) & 0xffff).toString(16).padStart(4, '0'),
+      id.slice(9, 13));
+    const later = Str.orderedUuid(stamp + 1000);
+    check('orderedUuid sorts by time', id < later, id + '/' + later);
+
+    const base = 1_800_000_000_000;
+    const millis = [];
+    for (let i = 0; i < 60; i++) millis.push(Str.orderedUuid(base + i));
+    let mono = true;
+    for (let i = 1; i < millis.length; i++) if (!(millis[i - 1] < millis[i])) mono = false;
+    check('orderedUuid is monotonic inside one 65ms window', mono, '');
+    // The 16-bit microsecond field wraps inside one second — Ramsey's own packing.
+    check('orderedUuid wraps the microsecond field at 65536', Str.orderedUuid(base + 70) < Str.orderedUuid(base + 60), '');
+
+    const tie = Str.orderedUuid(base + 1);
+    const tie2 = Str.orderedUuid(base + 1);
+    check('orderedUuid ids in the same microsecond differ only in entropy',
+      tie !== tie2 && tie.slice(0, 14) === tie2.slice(0, 14), tie + '/' + tie2);
+  }
+
+  /* ---- Arr::divide ---- */
+  {
+    const split = Arr.divide({ name: 'Berry', version: '1.0' });
+    check('Arr::divide splits keys from values', split[0].length === 2 && split[0][0] === 'name' && split[1][1] === '1.0',
+      JSON.stringify(split));
+    check('Arr::divide handles an empty source', JSON.stringify(Arr.divide({})) === '[[],[]]', JSON.stringify(Arr.divide({})));
+    check('Arr::divide is null safe', JSON.stringify(Arr.divide(null)) === '[[],[]]', JSON.stringify(Arr.divide(null)));
+  }
+
+  /* ---- Collection::sortByMany ---- */
+  {
+    const people = collect([
+      { name: 'Zeta', age: 30 },
+      { name: 'ann', age: 25 },
+      { name: 'Ada', age: 30 },
+    ]);
+    check('sortBy sorts ascending by default', JSON.stringify(people.sortBy('name').pluck('name').all()) === '["Ada","Zeta","ann"]',
+      JSON.stringify(people.sortBy('name').pluck('name').all()));
+    check('sortBy sorts descending', JSON.stringify(people.sortBy('name', 'desc').pluck('name').all()) === '["ann","Zeta","Ada"]',
+      JSON.stringify(people.sortBy('name', 'desc').pluck('name').all()));
+
+    const rows = collect([
+      { role: 'dev', score: 5 },
+      { role: 'ops', score: 9 },
+      { role: 'dev', score: 7 },
+      { role: 'dev', score: 7 },
+    ]);
+    const ranked = rows.sortByMany([['role', 'desc'], ['score', 'asc']]);
+    check('sortByMany applies the keys in order',
+      JSON.stringify(ranked.pluck('role').all()) === '["ops","dev","dev","dev"]' &&
+      JSON.stringify(ranked.pluck('score').all()) === '[9,5,7,7]',
+      JSON.stringify(ranked.pluck('role').all()) + '/' + JSON.stringify(ranked.pluck('score').all()));
+
+    const codes = collect([{ code: 'a10' }, { code: 'a2' }, { code: 'a1' }]);
+    check('sortBy natural order reads digit runs as numbers',
+      JSON.stringify(codes.sortByMany([['code', 'asc']], 'natural').pluck('code').all()) === '["a1","a2","a10"]',
+      JSON.stringify(codes.sortByMany([['code', 'asc']], 'natural').pluck('code').all()));
+    check('sortBy default is lexicographic',
+      JSON.stringify(codes.sortBy('code').pluck('code').all()) === '["a1","a10","a2"]',
+      JSON.stringify(codes.sortBy('code').pluck('code').all()));
+
+    const numbers = collect([{ k: '10' }, { k: '9' }]);
+    check('sortBy numeric flag compares as numbers',
+      JSON.stringify(numbers.sortByMany([['k', 'asc']], 'numeric').pluck('k').all()) === '["9","10"]',
+      JSON.stringify(numbers.sortByMany([['k', 'asc']], 'numeric').pluck('k').all()));
+    check('sortBy string flag stays lexicographic',
+      JSON.stringify(numbers.sortByMany([['k', 'asc']], 'string').pluck('k').all()) === '["10","9"]',
+      JSON.stringify(numbers.sortByMany([['k', 'asc']], 'string').pluck('k').all()));
+
+    const mixedCase = collect([{ name: 'Beta' }, { name: 'alpha' }]);
+    check('sortBy natural|case ignores case',
+      JSON.stringify(mixedCase.sortByMany([['name', 'asc']], 'natural|case').pluck('name').all()) === '["alpha","Beta"]',
+      JSON.stringify(mixedCase.sortByMany([['name', 'asc']], 'natural|case').pluck('name').all()));
+
+    const callables = collect([{ v: 3 }, { v: 1 }, { v: 2 }]);
+    check('sortByMany accepts a comparator callable',
+      JSON.stringify(callables.sortByMany([(a, b) => a.v - b.v]).pluck('v').all()) === '[1,2,3]',
+      JSON.stringify(callables.sortByMany([(a, b) => a.v - b.v]).pluck('v').all()));
+    check('sortByDesc sorts by one key descending',
+      JSON.stringify(rows.sortByDesc('score').pluck('score').all()) === '[9,7,7,5]',
+      JSON.stringify(rows.sortByDesc('score').pluck('score').all()));
+
+    const before = rows.items.map((row) => JSON.stringify(row));
+    rows.sortByMany([['score', 'desc']]);
+    check('sortByMany does not mutate the source', JSON.stringify(rows.items.map((row) => JSON.stringify(row))) === JSON.stringify(before), '');
   }
 }
 
