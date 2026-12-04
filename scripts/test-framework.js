@@ -3138,6 +3138,146 @@ section('group K: Number locale-aware format/parse (Laravel SupportNumberTest ve
   check('format infinity', String(Numbers.format(Infinity)) === String('∞'), String(Numbers.format(Infinity)));
 }
 
+/* ------------------------------------------------------------------ */
+section('group L: Str ascii/transliterate + misc (Laravel SupportStrTest vectors)');
+/* Hand-transcribed transliteration tables (Latin-1, Latin Extended-A,
+ * circled alphanumerics, a few punctuation special cases) plus Laravel's
+ * de/bg language maps. ICU intltransliterator is not available on this
+ * runtime; unknown codepoints render as '?' (Str::transliterate) or are
+ * dropped (Str::ascii), matching Laravel's fallback behaviour for scalars. */
+{
+  check('ascii @', String(Str.ascii('@')) === String('@'), String(Str.ascii('@')));
+  check('ascii ue', String(Str.ascii('\u00FC')) === String('u'), String(Str.ascii('\u00FC')));
+  check('ascii empty', String(Str.ascii('')) === String(''), String(Str.ascii('')));
+  check('ascii a!2e', String(Str.ascii('a!2\u00EB')) === String('a!2e'), String(Str.ascii('a!2\u00EB')));
+  check('ascii null', String(Str.ascii(null)) === String(''), String(Str.ascii(null)));
+  check('ascii de ae oe ue', String(Str.ascii('\u00E4 \u00F6 \u00FC \u00C4 \u00D6 \u00DC', 'de')) === String('ae oe ue Ae Oe Ue'), String(Str.ascii('\u00E4 \u00F6 \u00FC \u00C4 \u00D6 \u00DC', 'de')));
+  check('ascii bg', String(Str.ascii('\u0445 \u0425 \u0449 \u0429 \u044A \u042A \u0438\u0430 \u0439\u043E', 'bg')) === String('h H sht Sht a A ia yo'), String(Str.ascii('\u0445 \u0425 \u0449 \u0429 \u044A \u042A \u0438\u0430 \u0439\u043E', 'bg')));
+  check('ascii circled', String(Str.ascii('\u24D0\u24D1\u24D2')) === String('abc'), String(Str.ascii('\u24D0\u24D1\u24D2')));
+  check('ascii en dash', String(Str.ascii('a\u2013b')) === String('a-b'), String(Str.ascii('a\u2013b')));
+  check('transliterate e', String(Str.transliterate('a!2\u00EB')) === String('a!2e'), String(Str.transliterate('a!2\u00EB')));
+  check('transliterate circled digits', String(Str.transliterate('\u24EA\u2460\u2461\u2462')) === String('0123'), String(Str.transliterate('\u24EA\u2460\u2461\u2462')));
+  check('transliterate circled 10-20', String(Str.transliterate('\u2469\u2473')) === String('1020'), String(Str.transliterate('\u2469\u2473')));
+  check('transliterate neg circled', String(Str.transliterate('\u24F5\u24FE')) === String('110'), String(Str.transliterate('\u24F5\u24FE')));
+  check('transliterate unknown default', String(Str.transliterate('\u{1F382}')) === String('?'), String(Str.transliterate('\u{1F382}')));
+  check('transliterate unknown override', String(Str.transliterate('\u{1F382}', 'H')) === String('H'), String(Str.transliterate('\u{1F382}', 'H')));
+  check('transliterate unknown multi', String(Str.transliterate('\u{1F382}\u{1F6A7}', 'Hello')) === String('HelloHello'), String(Str.transliterate('\u{1F382}\u{1F6A7}', 'Hello')));
+  check('charAt basic', String(Str.charAt('foo_bar', 4)) === String('b'), String(Str.charAt('foo_bar', 4)));
+  check('charAt negative', String(Str.charAt('foo_bar', -3)) === String('b'), String(Str.charAt('foo_bar', -3)));
+  check('charAt oob false', String(Str.charAt('foo_bar', 8)) === String(false), String(Str.charAt('foo_bar', 8)));
+  check('substr basic', String(Str.substr('foo_bar', 0, 3)) === String('foo'), String(Str.substr('foo_bar', 0, 3)));
+  check('substr negative start', String(Str.substr('foo_bar', -3)) === String('bar'), String(Str.substr('foo_bar', -3)));
+  check('substr negative len', String(Str.substr('abcdef', 0, -2)) === String('abcd'), String(Str.substr('abcdef', 0, -2)));
+  check('substr multibyte', String(Str.substr('\u00E9\u00E9\u00E9', 1, 1)) === String('\u00E9'), String(Str.substr('\u00E9\u00E9\u00E9', 1, 1)));
+  check('substrReplace colon', String(Str.substrReplace('1200', ':', 2, 0)) === String('12:00'), String(Str.substrReplace('1200', ':', 2, 0)));
+  check('substrReplace insert', String(Str.substrReplace('The Framework', 'Laravel ', 4, 0)) === String('The Laravel Framework'), String(Str.substrReplace('The Framework', 'Laravel ', 4, 0)));
+  check('substrReplace full', String(Str.substrReplace('Laravel Framework', 'Tail', 8)) === String('Laravel Tail'), String(Str.substrReplace('Laravel Framework', 'Tail', 8)));
+  check('substrReplace neg offset', String(Str.substrReplace('1234', '567', -3, 3)) === String('1567'), String(Str.substrReplace('1234', '567', -3, 3)));
+  check('substrReplace neg len', String(Str.substrReplace('1234', '567', 2, -1)) === String('125674'), String(Str.substrReplace('1234', '567', 2, -1)));
+  check('substrReplace neg both', String(Str.substrReplace('1234', '567', -2, -1)) === String('125674'), String(Str.substrReplace('1234', '567', -2, -1)));
+  check('take pos', String(Str.take('abcdef', 2)) === String('ab'), String(Str.take('abcdef', 2)));
+  check('take neg', String(Str.take('abcdef', -2)) === String('ef'), String(Str.take('abcdef', -2)));
+  check('take zero', String(Str.take('abcdef', 0)) === String(''), String(Str.take('abcdef', 0)));
+  check('take over', String(Str.take('abcdef', 10)) === String('abcdef'), String(Str.take('abcdef', 10)));
+  check('ucsplit', JSON.stringify(Str.ucsplit('FooBarBaz')) === JSON.stringify(['Foo', 'Bar', 'Baz']), JSON.stringify(Str.ucsplit('FooBarBaz')));
+  check('doesntStartWith true', String(Str.doesntStartWith('foo', 'bar')) === String(true), String(Str.doesntStartWith('foo', 'bar')));
+  check('doesntStartWith false', String(Str.doesntStartWith('foo', 'foo')) === String(false), String(Str.doesntStartWith('foo', 'foo')));
+  check('doesntEndWith true', String(Str.doesntEndWith('foo', 'bar')) === String(true), String(Str.doesntEndWith('foo', 'bar')));
+  check('doesntContain', String(Str.doesntContain('foo bar', 'baz')) === String(true), String(Str.doesntContain('foo bar', 'baz')));
+  check('isUrl laravel', String(Str.isUrl('https://laravel.com')) === String(true), String(Str.isUrl('https://laravel.com')));
+  check('isUrl localhost', String(Str.isUrl('http://localhost')) === String(true), String(Str.isUrl('http://localhost')));
+  check('isUrl one letter', String(Str.isUrl('http://l')) === String(true), String(Str.isUrl('http://l')));
+  check('isUrl port', String(Str.isUrl('http://l:8000/path')) === String(true), String(Str.isUrl('http://l:8000/path')));
+  check('isUrl subdomain', String(Str.isUrl('http://sub.domain.com')) === String(true), String(Str.isUrl('http://sub.domain.com')));
+  check('isUrl punycode', String(Str.isUrl('https://xn--e1afmkfd.xn--p1ai')) === String(true), String(Str.isUrl('https://xn--e1afmkfd.xn--p1ai')));
+  check('isUrl punycode 3 labels', String(Str.isUrl('https://1.xn--e1afmkfd.xn--p1ai')) === String(true), String(Str.isUrl('https://1.xn--e1afmkfd.xn--p1ai')));
+  check('isUrl query', String(Str.isUrl('https://example.com:8080/path?q=1#frag')) === String(true), String(Str.isUrl('https://example.com:8080/path?q=1#frag')));
+  check('isUrl invalid', String(Str.isUrl('invalid url')) === String(false), String(Str.isUrl('invalid url')));
+  check('isUrl dot host', String(Str.isUrl('http://.')) === String(false), String(Str.isUrl('http://.')));
+  check('isUrl dots host', String(Str.isUrl('http://...')) === String(false), String(Str.isUrl('http://...')));
+  check('isUrl non string', String(Str.isUrl(['x'])) === String(false), String(Str.isUrl(['x'])));
+  check('isUlid valid', String(Str.isUlid('01E439V9Z7JFSQDP8FVE8WK3CJ')) === String(true), String(Str.isUlid('01E439V9Z7JFSQDP8FVE8WK3CJ')));
+  check('isUlid bad char', String(Str.isUlid('01E439V9Z7JFSQDP8FVE8WK3CII')) === String(false), String(Str.isUlid('01E439V9Z7JFSQDP8FVE8WK3CII')));
+  check('isUlid short', String(Str.isUlid('01E439V9Z7JFSQDP8FVE8WK3')) === String(false), String(Str.isUlid('01E439V9Z7JFSQDP8FVE8WK3')));
+  check('match group', String(Str.match('/foo (.*)/', 'foo bar')) === String('bar'), String(Str.match('/foo (.*)/', 'foo bar')));
+  check('match no group', String(Str.match('/bar/', 'foo bar')) === String('bar'), String(Str.match('/bar/', 'foo bar')));
+  check('match none', String(Str.match('/nothing/', 'foo bar')) === String(''), String(Str.match('/nothing/', 'foo bar')));
+  check('isMatch true', String(Str.isMatch('/.*,.*!/', 'Hello, Laravel!')) === String(true), String(Str.isMatch('/.*,.*!/', 'Hello, Laravel!')));
+  check('isMatch false', String(Str.isMatch('/H.o/', 'Hello, Laravel!')) === String(false), String(Str.isMatch('/H.o/', 'Hello, Laravel!')));
+  check('isMatch i flag', String(Str.isMatch('/laravel/i', 'Hello, Laravel!')) === String(true), String(Str.isMatch('/laravel/i', 'Hello, Laravel!')));
+  check('isMatch array', String(Str.isMatch(['/.*,.*!/', '/H.o/'], 'Hello, Laravel!')) === String(true), String(Str.isMatch(['/.*,.*!/', '/H.o/'], 'Hello, Laravel!')));
+  check('isMatch array 2', String(Str.isMatch(['/^laravel!/i', '/^.*$(.*)/'], 'Hello, Laravel!')) === String(true), String(Str.isMatch(['/^laravel!/i', '/^.*$(.*)/'], 'Hello, Laravel!')));
+  check('isMatch array none', String(Str.isMatch(['/^[a-zA-Z,!]+$/', '/^laravel!/i'], 'Hello, Laravel!')) === String(false), String(Str.isMatch(['/^[a-zA-Z,!]+$/', '/^laravel!/i'], 'Hello, Laravel!')));
+  check('matchAll simple', JSON.stringify(Str.matchAll('/bar/', 'bar foo bar').all()) === JSON.stringify(['bar', 'bar']), JSON.stringify(Str.matchAll('/bar/', 'bar foo bar').all()));
+  check('matchAll groups', JSON.stringify(Str.matchAll('/f(\\w*)/', 'bar fun bar fly').all()) === JSON.stringify(['un', 'ly']), JSON.stringify(Str.matchAll('/f(\\w*)/', 'bar fun bar fly').all()));
+  check('matchAll none', JSON.stringify(Str.matchAll('/nothing/', 'bar fun bar fly').all()) === JSON.stringify([]), JSON.stringify(Str.matchAll('/nothing/', 'bar fun bar fly').all()));
+  check('numbers', String(Str.numbers('(555) 123-4567')) === String('5551234567'), String(Str.numbers('(555) 123-4567')));
+  check('numbers leet', String(Str.numbers('L4r4v3l!')) === String('443'), String(Str.numbers('L4r4v3l!')));
+  check('numbers clean', String(Str.numbers('Laravel!')) === String(''), String(Str.numbers('Laravel!')));
+  check('numbers array', JSON.stringify(Str.numbers(['(555) 123-4567', 'L4r4v3l', 'Laravel!'])) === JSON.stringify(['5551234567', '443', '']), JSON.stringify(Str.numbers(['(555) 123-4567', 'L4r4v3l', 'Laravel!'])));
+  check('replace single', String(Str.replace('foo', 'bar', 'foo boo foo')) === String('bar boo bar'), String(Str.replace('foo', 'bar', 'foo boo foo')));
+  check('replace array', String(Str.replace(['l', 'p'], 'x', 'laravel')) === String('xaravex'), String(Str.replace(['l', 'p'], 'x', 'laravel')));
+  check('replace array values', String(Str.replace(['laravel', 'php'], ['Laravel', 'PHP'], 'laravel php')) === String('Laravel PHP'), String(Str.replace(['laravel', 'php'], ['Laravel', 'PHP'], 'laravel php')));
+  check('replace fallback value', String(Str.replace(['laravel', 'zzz'], 'X', 'laravel zzz')) === String('X X'), String(Str.replace(['laravel', 'zzz'], 'X', 'laravel zzz')));
+  check('replace case insensitive', String(Str.replace('LARAVEL', 'php', 'Laravel x laravel', false)) === String('php x php'), String(Str.replace('LARAVEL', 'php', 'Laravel x laravel', false)));
+  check('replaceFirst existing', String(Str.replaceFirst('foo', 'x', 'foofoo')) === String('xfoo'), String(Str.replaceFirst('foo', 'x', 'foofoo')));
+  check('replaceStart prefix', String(Str.replaceStart('foo', 'x', 'foofoo')) === String('xfoo'), String(Str.replaceStart('foo', 'x', 'foofoo')));
+  check('replaceStart no prefix', String(Str.replaceStart('bar', 'x', 'foofoo')) === String('foofoo'), String(Str.replaceStart('bar', 'x', 'foofoo')));
+  check('replaceEnd suffix', String(Str.replaceEnd('foo', 'x', 'foofoo')) === String('foox'), String(Str.replaceEnd('foo', 'x', 'foofoo')));
+  check('replaceEnd no suffix', String(Str.replaceEnd('bar', 'x', 'foofoo')) === String('foofoo'), String(Str.replaceEnd('bar', 'x', 'foofoo')));
+  check('trim default', String(Str.trim('  foo  ')) === String('foo'), String(Str.trim('  foo  ')));
+  check('trim charlist', String(Str.trim('foo_bar_', '_')) === String('foo_bar'), String(Str.trim('foo_bar_', '_')));
+  check('ltrim charlist', String(Str.ltrim('__foo', '_')) === String('foo'), String(Str.ltrim('__foo', '_')));
+  check('rtrim charlist', String(Str.rtrim('foo__', '_')) === String('foo'), String(Str.rtrim('foo__', '_')));
+  check('trim long run', String(Str.trim('  foo   bar  ')) === String('foo   bar'), String(Str.trim('  foo   bar  ')));
+  check('lcfirst', String(Str.lcfirst('Berry Chan')) === String('berry Chan'), String(Str.lcfirst('Berry Chan')));
+  check('ucwords', String(Str.ucwords('berry chan raspberry')) === String('Berry Chan Raspberry'), String(Str.ucwords('berry chan raspberry')));
+  check('ucwords separators', String(Str.ucwords('berry-chan', '-')) === String('Berry-Chan'), String(Str.ucwords('berry-chan', '-')));
+  check('padBoth', String(Str.padBoth('Alien', 10, '_')) === String('__Alien___'), String(Str.padBoth('Alien', 10, '_')));
+  check('padBoth spaces', String(Str.padBoth('Alien', 10)) === String('  Alien   '), String(Str.padBoth('Alien', 10)));
+  check('padBoth multichar', String(Str.padBoth('MultiByte', 16, '\u2764\u2606')) === String('\u2764\u2606\u2764MultiByte\u2764\u2606\u2764\u2606'), String(Str.padBoth('MultiByte', 16, '\u2764\u2606')));
+  check('pascal', String(Str.pascal('berry_chan')) === String('BerryChan'), String(Str.pascal('berry_chan')));
+  check('unwrap one', String(Str.unwrap('"value"', '"')) === String('value'), String(Str.unwrap('"value"', '"')));
+  check('unwrap left only', String(Str.unwrap('"value', '"')) === String('value'), String(Str.unwrap('"value', '"')));
+  check('unwrap pair', String(Str.unwrap('foo-bar-baz', 'foo-', '-baz')) === String('bar'), String(Str.unwrap('foo-bar-baz', 'foo-', '-baz')));
+  check('unwrap json', String(Str.unwrap('some: "json"', '{', '}')) === String('some: "json"'), String(Str.unwrap('some: "json"', '{', '}')));
+  check('chopStart', String(Str.chopStart('foo.bar', 'foo.')) === String('bar'), String(Str.chopStart('foo.bar', 'foo.')));
+  check('chopStart missing', String(Str.chopStart('foo.bar', 'baz')) === String('foo.bar'), String(Str.chopStart('foo.bar', 'baz')));
+  check('chopEnd', String(Str.chopEnd('foo.bar', '.bar')) === String('foo'), String(Str.chopEnd('foo.bar', '.bar')));
+  check('parseCallback method', JSON.stringify(Str.parseCallback('Class@method')) === JSON.stringify(['Class', 'method']), JSON.stringify(Str.parseCallback('Class@method')));
+  check('parseCallback default', JSON.stringify(Str.parseCallback('Class')) === JSON.stringify(['Class', null]), JSON.stringify(Str.parseCallback('Class')));
+  check('parseCallback given default', JSON.stringify(Str.parseCallback('Class', 'foo')) === JSON.stringify(['Class', 'foo']), JSON.stringify(Str.parseCallback('Class', 'foo')));
+  check('convertCase upper', String(Str.convertCase('hello', 0)) === String('HELLO'), String(Str.convertCase('hello', 0)));
+  check('convertCase lower', String(Str.convertCase('HELLO', 1)) === String('hello'), String(Str.convertCase('HELLO', 1)));
+  check('convertCase fold', String(Str.convertCase('HeLLo', 3)) === String('hello'), String(Str.convertCase('HeLLo', 3)));
+  check('convertCase title', String(Str.convertCase('hello world', 2)) === String('Hello World'), String(Str.convertCase('hello world', 2)));
+  check('dedup spaces', String(Str.deduplicate(' laravel   php  framework ')) === String(' laravel php framework '), String(Str.deduplicate(' laravel   php  framework ')));
+  check('dedup char', String(Str.deduplicate('whaaat', 'a')) === String('what'), String(Str.deduplicate('whaaat', 'a')));
+  check('dedup slash', String(Str.deduplicate('/some//odd//path/', '/')) === String('/some/odd/path/'), String(Str.deduplicate('/some//odd//path/', '/')));
+  check('dedup array', String(Str.deduplicate(' laravell    foreverrr  ', [' ', 'l', 'r'])) === String(' laravel forever '), String(Str.deduplicate(' laravell    foreverrr  ', [' ', 'l', 'r'])));
+  check('pluralStudly', String(Str.pluralStudly('BlogPost')) === String('BlogPosts'), String(Str.pluralStudly('BlogPost')));
+  check('pluralPascal', String(Str.pluralPascal('BlogPost')) === String('BlogPosts'), String(Str.pluralPascal('BlogPost')));
+  check('toBase64 foo', String(Str.toBase64('foo')) === String('Zm9v'), String(Str.toBase64('foo')));
+  check('toBase64 foobar', String(Str.toBase64('foobar')) === String('Zm9vYmFy'), String(Str.toBase64('foobar')));
+  check('toBase64 empty', String(Str.toBase64('')) === String(''), String(Str.toBase64('')));
+  check('toBase64 roundtrip bytes', String(Str.fromBase64(Str.toBase64('\u00E9\u00E8\u00E7'))) === String('\u00E9\u00E8\u00E7'), String(Str.fromBase64(Str.toBase64('\u00E9\u00E8\u00E7'))));
+  check('fromBase64', String(Str.fromBase64('Zm9vYmFy')) === String('foobar'), String(Str.fromBase64('Zm9vYmFy')));
+  check('fromBase64 strict', String(Str.fromBase64('Zm9vYmFy', true)) === String('foobar'), String(Str.fromBase64('Zm9vYmFy', true)));
+  check('fromBase64 bad char strict', String(Str.fromBase64('Zm9vYmFy!!', true)) === String(false), String(Str.fromBase64('Zm9vYmFy!!', true)));
+  const pw = Str.password();
+  check('password length', String(pw.length) === String(32), String(pw.length));
+  check('password no space', String(pw.indexOf(' ') === -1) === String(true), String(pw.indexOf(' ') === -1));
+  check('password digits Present', String(/[0-9]/.test(pw)) === String(true), String(/[0-9]/.test(pw)));
+  check('password letters present', String(/[a-z]/.test(pw) && /[A-Z]/.test(pw)) === String(true), String(/[a-z]/.test(pw) && /[A-Z]/.test(pw)));
+  check('password spaces flag', String(Str.password(20, true, true, false, true).indexOf(' ') >= 0) === String(true), String(Str.password(20, true, true, false, true).indexOf(' ') >= 0));
+  check('str().ascii() chain', String(str('\u00FCber').ascii().toString()) === String('uber'), String(str('\u00FCber').ascii().toString()));
+  check('str().padBoth() chain', String(str('Alien').padBoth(10, '_').toString()) === String('__Alien___'), String(str('Alien').padBoth(10, '_').toString()));
+  check('str().ucwords() chain', String(str('berry chan').ucwords().toString()) === String('Berry Chan'), String(str('berry chan').ucwords().toString()));
+  check('str().chopStart() chain', String(str('foo.bar').chopStart('foo.').toString()) === String('bar'), String(str('foo.bar').chopStart('foo.').toString()));
+  check('str().toBase64() chain', String(str('foobar').toBase64()) === String('Zm9vYmFy'), String(str('foobar').toBase64()));
+  check('Str.of', String(Str.of('berry chan').ucwords().toString()) === String('Berry Chan'), String(Str.of('berry chan').ucwords().toString()));
+}
+
 section('live HTTP: subprocess server + native client');
 /* ------------------------------------------------------------------ */
 {

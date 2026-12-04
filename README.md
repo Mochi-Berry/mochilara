@@ -9,7 +9,7 @@ every shim is documented below).
 repo:    MochiLara
 engine:  mbjs (MochiBerry 0.0.4_alpha)
 lang:    JavaScript (mochiberry) + C99 (native core)
-status:  green — scripts/test-framework.js: 1069 passed / 0 failed
+status:  green — scripts/test-framework.js: 1198 passed / 0 failed
 ```
 
 ## Why
@@ -95,7 +95,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (1069 checks)
+│  ├─ test-framework.js          the suite (1198 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -384,7 +384,17 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **1069 / 1069 checks pass** (current, three consecutive runs) — the extra 49
+- **1198 / 1198 checks pass** (current, three consecutive runs) — the extra 129
+  cover Group L, the `SupportStrTest` ASCII/alignment vectors: `Str::ascii` /
+  `transliterate` with hand-transcribed Latin-1 / Latin Extended-A / circled
+  alphanumeric maps plus the `de` and `bg` language tables, `dedup`,
+  `pluralStudly` / `pluralPascal`, `toBase64` / `fromBase64` (strict mode
+  rejects bad alphabets), `password`, `padBoth`, `ucwords`, `chopStart`,
+  `Str::of(...)` helper chains.  ICU `transliterator_transliterate` does not
+  exist on this runtime — unknown codepoints render as `?` under
+  `transliterate` and are dropped by `ascii`, matching Laravel's scalar
+  fallback.
+- **1069 / 1069 checks pass** — the extra 49
   cover Group K, the `SupportNumberTest` locale vectors: `Numbers.parse` /
   `parseInt` / `parseFloat` (ICU-lenient parsing: group separator and any
   whitespace stripped, per-locale decimal sign), `format` / `currency` /
@@ -555,6 +565,13 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **`Str::position()` reports a missing needle as `-1`**, not Laravel's
   `false` — the JS-idiom the port keeps consistently (a found position is
   always an integer `>= 0`). `substrCount` and `swap` keep PHP semantics.
+- **`Str::ascii()` / `Str::transliterate()` use a hand-transcribed map, not
+  ICU's transliterator.** The Latin-1 / Latin Extended-A / circled-alphanumeric
+  ranges and the `de` and `bg` language tables match Laravel's vectors, but
+  anything outside those tables (e.g. Greek without a table, CJK) is not
+  transliterated: `transliterate` yields `?` (or your `unknown` override) and
+  `ascii` drops the mark. `password()` uses the runtime's CSPRNG; it is not
+  PHP's `random_bytes`, but both are non-deterministic and unguessable.
 - **Session drivers: `array`, `file`, `database` only.** Laravel's `cookie`
   driver is out of scope (it needs the response pipeline to carry signed data),
   and `memcached`/`redis` need native drivers this runtime does not have.
