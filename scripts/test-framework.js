@@ -2073,16 +2073,45 @@ section('group C: context, defer/once, Number, Rule, model upsert/chunk');
   /* ---- Numbers ---- */
   check('number format groups thousands', Numbers.format(1234567.891, 2) === '1,234,567.89', Numbers.format(1234567.891, 2));
   check('number format negative', Numbers.format(-1234.5, 1) === '-1,234.5', Numbers.format(-1234.5, 1));
-  check('number format default precision rounds', Numbers.format(1234.56) === '1,235', Numbers.format(1234.56));
+  // Laravel's format(): precision is exact, maxPrecision caps, and with
+  // neither ICU's DECIMAL defaults apply (up to 3 fraction digits, trimmed).
+  check('number format default keeps decimals', Numbers.format(1234.56) === '1,234.56', Numbers.format(1234.56));
+  check('number format maxPrecision ignores precision', Numbers.format(100000.1234, null, 3) === '100,000.123', Numbers.format(100000.1234, null, 3));
+  check('number format maxPrecision rounds up', Numbers.format(100000.1236, null, 3) === '100,000.124', Numbers.format(100000.1236, null, 3));
+  check('number format precision pads', Numbers.format(45, 3) === '45.000', Numbers.format(45, 3));
+  check('number format infinities', Numbers.format(Infinity) === '∞' && Numbers.format(-Infinity) === '-∞' && Numbers.format(NaN) === 'NaN', '');
   check('number currency usd', Numbers.currency(1000) === '$1,000.00', Numbers.currency(1000));
   check('number currency eur', Numbers.currency(1000, 'EUR') === '€1,000.00', Numbers.currency(1000, 'EUR'));
-  check('number percentage', Numbers.percentage(0.42, 2) === '42.00%', Numbers.percentage(0.42, 2));
+  // ICU's CURRENCY style puts the minus BEFORE the symbol, and rounds from the
+  // shortest decimal (5.325 → $5.32), which is not the DECIMAL path's rule.
+  check('number currency negative', Numbers.currency(-5) === '-$5.00', Numbers.currency(-5));
+  check('number currency tie', Numbers.currency(5.325) === '$5.32', Numbers.currency(5.325));
+  check('number currency precision', Numbers.currency(10.252, 'USD', null, 0) === '$10', Numbers.currency(10.252, 'USD', null, 0));
+  // The input is the percentage itself (Laravel formats number/100 through the
+  // PERCENT style and shifts the point back), not a fraction.
+  check('number percentage', Numbers.percentage(42, 2) === '42.00%', Numbers.percentage(42, 2));
+  check('number percentage whole', Numbers.percentage(1) === '1%' && Numbers.percentage(100) === '100%', '');
+  check('number percentage tie on the divided double', Numbers.percentage(0.12345, 4) === '0.1235%', Numbers.percentage(0.12345, 4));
+  check('number percentage maxPrecision', Numbers.percentage(100.1234, null, 3) === '100.123%', Numbers.percentage(100.1234, null, 3));
   check('number fileSize', Numbers.fileSize(512) === '512 B' && Numbers.fileSize(1536, 1) === '1.5 KB' && Numbers.fileSize(5 * 1024 * 1024) === '5 MB', '');
-  check('number abbreviate', Numbers.abbreviate(1500) === '1.5K' && Numbers.abbreviate(2500000) === '2.5M', '');
+  // Laravel walks /1024 > 0.9 and carries the units through YB, so 1000 B is
+  // '1 KB' and 1024**9 is '1,024 YB' — not '1,000 B' / '1,024 PB'.
+  check('number fileSize thresholds', Numbers.fileSize(1000) === '1 KB' && Numbers.fileSize(1024) === '1 KB' && Numbers.fileSize(1024 ** 7) === '1 ZB' && Numbers.fileSize(1024 ** 8) === '1 YB' && Numbers.fileSize(1024 ** 9) === '1,024 YB', '');
+  check('number fileSize precision on zero', Numbers.fileSize(0, 2) === '0.00 B', Numbers.fileSize(0, 2));
+  check('number abbreviate', Numbers.abbreviate(1234) === '1K' && Numbers.abbreviate(1230, null, 1) === '1.2K' && Numbers.abbreviate(489939) === '490K' && Numbers.abbreviate(1234, 2) === '1.23K', '');
+  check('number abbreviate big', Numbers.abbreviate(1000000000000000) === '1Q' && Numbers.abbreviate(1000000000000000000) === '1KQ' && Numbers.abbreviate(-1234, 2) === '-1.23K', '');
   check('number ordinal', Numbers.ordinal(21) === '21st' && Numbers.ordinal(3) === '3rd' && Numbers.ordinal(11) === '11th', '');
-  check('number forHumans', Numbers.forHumans(1000) === '1 thousand' && Numbers.forHumans(1234567) === '1.2 million' && Numbers.forHumans(2000000000) === '2 billion', '');
+  check('number forHumans', Numbers.forHumans(1000) === '1 thousand' && Numbers.forHumans(1234567) === '1 million' && Numbers.forHumans(2000000000) === '2 billion', '');
+  check('number forHumans precision', Numbers.forHumans(1234, 2) === '1.23 thousand' && Numbers.forHumans(1230, null, 1) === '1.2 thousand' && Numbers.forHumans(489939, 4) === '489.9390 thousand', '');
+  check('number forHumans quadrillion recursion', Numbers.forHumans(1e21) === '1 million quadrillion' && Numbers.forHumans(1e30) === '1 quadrillion quadrillion', '');
+  check('number spell', Numbers.spell(10) === 'ten' && Numbers.spell(1.2) === 'one point two', '');
+  check('number spell thresholds', Numbers.spell(9, null, 10) === '9' && Numbers.spell(11, null, 10) === 'eleven' && Numbers.spell(10000, null, null, 50000) === 'ten thousand' && Numbers.spell(100000, null, null, 50000) === '100,000', '');
+  check('number spellOrdinal', Numbers.spellOrdinal(1) === 'first' && Numbers.spellOrdinal(2) === 'second' && Numbers.spellOrdinal(3) === 'third', '');
+  check('number pairs', JSON.stringify(Numbers.pairs(25, 10, 0, 1)) === '[[0,9],[10,19],[20,25]]' && JSON.stringify(Numbers.pairs(10, 2.5, 0, 0.5)) === '[[0,2],[2.5,4.5],[5,7],[7.5,9.5]]' && JSON.stringify(Numbers.pairs(2500, 1000, 1, 0)) === '[[1,1001],[1001,2001],[2001,2500]]', '');
+  check('number pairs by zero throws', (() => { try { Numbers.pairs(100, 0); return false; } catch (e) { return true; } })(), '');
   check('number clamp', Numbers.clamp(9, 1, 5) === 5 && Numbers.clamp(-2, 1, 5) === 1 && Numbers.clamp(3, 1, 5) === 3, '');
   check('number sum', Numbers.sum([1, 2, 3]) === 6, '');
+
 
   /* ---- Rule object ---- */
   check('rule in returns the string form', Rule.in([1, 2, 3]) === 'in:1,2,3', Rule.in([1, 2, 3]));

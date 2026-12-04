@@ -65,7 +65,7 @@ MochiLara/
 │     ├─ testing.js               TestResponse, Http::fake, database assertions
 │     ├─ context.js               the Context facade (Laravel 11)
 │     ├─ defer.js                 defer() / once() helpers + drain after response
-│     ├─ numbers.js               Number:: format/currency/fileSize/ordinal/forHumans
+│     ├─ numbers.js               Number:: format/currency/percentage/fileSize/ordinal/forHumans/spell/pairs
 │     ├─ rules.js                 Rule object for validation (unique/exists/custom)
 │     ├─ jobs.js                  Job base + dispatch()/dispatchSync()/dispatchLater()
 │     ├─ passwords.js             password reset broker (Laravel's `Password`)
@@ -288,8 +288,14 @@ same way (parity of form, not a port of PHP code):
   drains at the end of `handle()` (Laravel runs them after the response);
   `once('name')->with(fn)` memoises per branch.
 - **`Number` helper** — `Number.format(1234567.891, 2)` → `1,234,567.89`,
-  `currency`, `percentage`, `fileSize`, `abbreviate`, `ordinal`, `forHumans`
-  (Laravel's exact rounding), `clamp`, `sum`.
+  `currency`, `percentage`, `fileSize`, `abbreviate`, `ordinal`, `forHumans`,
+  `spell`/`spellOrdinal`, `pairs`, `clamp`, `sum`. Laravel's rounding is
+  reproduced: half-even over the double's exact decimal expansion for the
+  DECIMAL/PERCENT styles, and over its shortest decimal for CURRENCY — which
+  is why `currency(5.325)` is `$5.32` while `percentage(0.12345, 4)` is
+  `0.1235%`. Every method was checked against Laravel's own
+  `tests/Support/SupportNumberTest.php` vectors (203 of them, in the probe;
+  the suite carries 32 of them).
 - **`Rule` object** — `Rule.in([...])` → the `in:a,b,c` string; `Rule.notIn`,
   `Rule.unique(Model, column, ignoreId)`, `Rule.exists(Model, column)`,
   `Rule.requiredIf/requiredUnless/requiredWith`, `Rule.prohibitedIf`,
@@ -432,7 +438,11 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   `sha256(seed|scope)`, so a 50% rollout is stable per scope — that is the
   point, but the distribution is hash-based, not a PRNG.
 - **`Number` uses a fixed English locale** (`1,234.56`); ICU/intl is not
-  available on the runtime, so locale-aware formats are not emulated.
+  available on the runtime, so locale-aware formats (`de`'s `123.456.789`,
+  `fr`'s narrow no-break space grouping) are not emulated, and `percentage`
+  always renders the sign and `%` in the en order. `format`'s third and
+  fourth parameters are Laravel's `maxPrecision`/`locale`; separator
+  overrides live on `options.decimal`/`options.thousands` instead.
 - **`Socialite`'s token exchange is synchronous** (the native HTTP client is
   blocking). A provider must be `stateless` or pass the same state it was
   created with, otherwise `user()` throws on a mismatch.
