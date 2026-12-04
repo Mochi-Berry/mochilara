@@ -378,7 +378,21 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **803 / 803 checks pass** (current) — the extra 36 cover Group H: the global
+- **899 / 899 checks pass** (current, three consecutive runs) — the extra 96
+  cover Group I, an `Arr` parity sweep plus `Str` text polish:
+  `undot`/`dot` (flat dot-keys) / `exists` (direct key, not dot path) / `take`
+  (negative takes from the end) / `pull` (mutating, like Laravel's by-reference) /
+  `map` / `mapWithKeys` / `mapSpread` (a one-element chunk passes the *key* in
+  the next slot) / `prepend` / `prependKeysWith` / `reject` (keys preserved) /
+  `whereNotNull` / `sole` (with `ItemNotFoundException` /
+  `MultipleItemsFoundException`) / `query` (RFC3986 encoding, `[n][k]` nesting) /
+  `shuffle` / `random` (CSPRNG, distinct when a count is given) /
+  `sortRecursive` / `sortRecursiveDesc` (numeric keys) / `toCssClasses` /
+  `toCssStyles`, plus `Str::title()` with PHP's `MB_CASE_TITLE` word
+  segmentation, `afterLast` / `beforeLast` / `between` / `betweenFirst` /
+  `finish` / `start` / `isAscii` / `substrCount` / `initials` / `ucsplit` /
+  `headline` / `apa`, and the matching `Stringable` chains.
+- **803 / 803 checks pass** — the extra 36 cover Group H: the global
   `retry()` helper (attempt counting, `when()` gating, a closure in the sleep
   slot receiving `(attempt, exception)`, a backoff *array* meaning `count + 1`
   attempts, and the real sleep between attempts), `Str::isUuid()` with the
@@ -479,6 +493,21 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   are tied in the timestamp field and order by their entropy.  A `now` in
   milliseconds is a double, and at ~1.8e12 ms its spacing is ~0.4 µs, so
   sub-microsecond steps are not expressible.
+- **`Str::title()` uses PHP's `MB_CASE_TITLE` word segmentation, not JS `\b`.
+  A word restarts after ANY non-letter, so `ada_berry_chan` becomes
+  `Ada_Berry_Chan`. `\b[a-z]` (the earlier port) misses the underscore: JS
+  treats `_` as a word character. Only ASCII a-z is mapped — no Unicode
+  uppercasing.
+- **`Arr::toCssStyles()`'s named entries are FLAGS, matching Laravel's own
+  source.** A truthy value means "emit the key with a trailing semicolon"
+  (`{'margin-top': '10px'}` → `margin-top;`); only a *numeric* entry emits
+  its value (`['color:red']` → `color:red;`). A style *value* cannot be set
+  through the named form — that is Laravel's behaviour too.
+- **`Arr::dot()` flattens to flat dot-keys** (`{'a.b.c' => 5}`), the shape
+  `undot()` consumes; `random(list, 0)` returns `[]` instead of one member
+  (Laravel's `Collection::random(0)` ships a warning and an empty
+  collection); and `Arr::pull()` mutates its source, like Laravel's
+  by-reference signature.
 - **Session drivers: `array`, `file`, `database` only.** Laravel's `cookie`
   driver is out of scope (it needs the response pipeline to carry signed data),
   and `memcached`/`redis` need native drivers this runtime does not have.

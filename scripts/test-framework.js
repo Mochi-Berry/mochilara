@@ -2682,6 +2682,196 @@ section('group H: retry helper, uuid helpers, Arr::divide, sortByMany');
 }
 
 
+section('group I: Arr parity sweep + Str text polish');
+/* ------------------------------------------------------------------ */
+{
+  /* ---- Arr::undot / dot / exists ---- */
+  {
+    const undotted = Arr.undot({ 'a.b': 1, 'a.c.d': 2, x: 3 });
+    check('undot nests dotted keys',
+      JSON.stringify(undotted) === '{"a":{"b":1,"c":{"d":2}},"x":3}', JSON.stringify(undotted));
+    // dot() used to push the leaf back through dotSet, which returned the
+    // input nested instead of flat — this pair of assertions is the net.
+    check('dot returns FLAT dot keys', JSON.stringify(Arr.dot({ a: { b: { c: 5 }, d: 6 } })) === '{"a.b.c":5,"a.d":6}',
+      JSON.stringify(Arr.dot({ a: { b: { c: 5 }, d: 6 } })));
+    check('dot flattens arrays with numeric segments', JSON.stringify(Arr.dot({ a: ['x', 'y'] })) === '{"a.0":"x","a.1":"y"}',
+      JSON.stringify(Arr.dot({ a: ['x', 'y'] })));
+    check('undot digits make a list', JSON.stringify(Arr.undot({ 'a.0': 'x' })) === '{"a":["x"]}',
+      JSON.stringify(Arr.undot({ 'a.0': 'x' })));
+    check('undot is the inverse of dot', JSON.stringify(Arr.dot(Arr.undot({ 'a.b.c': 5, 'a.d': 6 }))) === '{"a.b.c":5,"a.d":6}',
+      JSON.stringify(Arr.dot(Arr.undot({ 'a.b.c': 5, 'a.d': 6 }))));
+    check('exists is a DIRECT key check', Arr.exists({ 'a.b': 0 }, 'a.b') && !Arr.exists({ a: { b: 1 } }, 'a.b'), '');
+    check('exists sees a key whose value is null', Arr.exists({ a: null }, 'a'), '');
+    check('exists is false for a missing key', Arr.exists({ a: 1 }, 'b') === false, '');
+    check('has still walks the dot path', Arr.has({ a: { b: 1 } }, 'a.b'), '');
+  }
+
+  /* ---- Arr::take / pull ---- */
+  {
+    check('take first n', JSON.stringify(Arr.take([1, 2, 3, 4, 5], 2)) === '[1,2]', JSON.stringify(Arr.take([1, 2, 3, 4, 5], 2)));
+    check('take negative takes from the end', JSON.stringify(Arr.take([1, 2, 3, 4], -2)) === '[3,4]', JSON.stringify(Arr.take([1, 2, 3, 4], -2)));
+    check('take beyond length is the whole list', JSON.stringify(Arr.take([1, 2], 9)) === '[1,2]', '');
+    const pulled = { a: 1, b: 2 };
+    check('pull returns the value', Arr.pull(pulled, 'a') === 1, '');
+    check('pull MUTATES the source (Laravel by reference)', JSON.stringify(pulled) === '{"b":2}', JSON.stringify(pulled));
+    const fallback = { a: 1 };
+    check('pull falls back', Arr.pull(fallback, 'zz', 'fb') === 'fb', '');
+  }
+
+  /* ---- Arr::map / mapWithKeys / mapSpread ---- */
+  {
+    check('map keeps keys', JSON.stringify(Arr.map({ a: 1, b: 2 }, (v, k) => k + ':' + v)) === '{"a":"a:1","b":"b:2"}',
+      JSON.stringify(Arr.map({ a: 1, b: 2 }, (v, k) => k + ':' + v)));
+    check('map over a list keeps indices', JSON.stringify(Arr.map([5, 6], (v) => v * 2)) === '[10,12]', '');
+    check('mapWithKeys from a pair', JSON.stringify(Arr.mapWithKeys({ a: 1 }, (v, k) => [k + '!', v * 10])) === '{"a!":10}',
+      JSON.stringify(Arr.mapWithKeys({ a: 1 }, (v, k) => [k + '!', v * 10])));
+    check('mapWithKeys from an object', JSON.stringify(Arr.mapWithKeys({ a: 1 }, (v, k) => ({ x: k, y: v }))) === '{"x":"a","y":1}', '');
+    check('mapWithKeys skips null', JSON.stringify(Arr.mapWithKeys({ a: 1, b: 2 }, (v) => v < 2 ? null : [v, v])) === '{"2":2}', '');
+    check('mapSpread splices the chunk',
+      JSON.stringify(Arr.mapSpread({ a: [1, 2], b: [3, 4] }, (first, second, key) => key + '=' + first + ',' + second)) === '{"a":"a=1,2","b":"b=3,4"}',
+      JSON.stringify(Arr.mapSpread({ a: [1, 2], b: [3, 4] }, (first, second, key) => key + '=' + first + ',' + second)));
+    // a one-element chunk puts the KEY in the next argument slot, like Laravel
+    check('mapSpread 1-element chunk passes the key next',
+      JSON.stringify(Arr.mapSpread({ b: [3] }, (first, second) => second === 'b' ? 'ok' : 'bad')) === '{"b":"ok"}', '');
+  }
+
+  /* ---- Arr::prepend / reject / whereNotNull / sole ---- */
+  {
+    check('prepend to a list', JSON.stringify(Arr.prepend([2, 3], 1)) === '[1,2,3]', JSON.stringify(Arr.prepend([2, 3], 1)));
+    check('prepend to an object keeps the key in front', JSON.stringify(Arr.prepend({ b: 2 }, 1, 'a')) === '{"a":1,"b":2}',
+      JSON.stringify(Arr.prepend({ b: 2 }, 1, 'a')));
+    const mutateSource = [2, 3];
+    Arr.prepend(mutateSource, 1);
+    check('prepend does not mutate', JSON.stringify(mutateSource) === '[2,3]', '');
+    check('prependKeysWith parents the keys', JSON.stringify(Arr.prependKeysWith({ a: 1, b: 2 }, 'p.')) === '{"p.a":1,"p.b":2}', '');
+    check('reject keeps KEYS like Laravel\'s Arr::where', JSON.stringify(Arr.reject({ a: 1, b: 2, c: 3 }, (v) => v > 1)) === '{"a":1}',
+      JSON.stringify(Arr.reject({ a: 1, b: 2, c: 3 }, (v) => v > 1)));
+    check('whereNotNull keeps only non-null', JSON.stringify(Arr.whereNotNull({ a: 1, b: null, c: 0 })) === '{"a":1,"c":0}', '');
+    check('sole finds the single item', Arr.sole([42]) === 42, '');
+    check('sole through a truth test', Arr.sole([1, 2, 3], (v) => v === 2) === 2, '');
+    let emptyThrew = '';
+    try { Arr.sole([1, 2], () => false); } catch (caught) { emptyThrew = String(caught.message); }
+    check('sole with no item throws ItemNotFoundException', /ItemNotFoundException/.test(emptyThrew), emptyThrew);
+    let manyThrew = '';
+    try { Arr.sole([1, 2]); } catch (caught) { manyThrew = String(caught.message); }
+    check('sole with two items throws MultipleItemsFoundException', /MultipleItemsFoundException/.test(manyThrew), manyThrew);
+  }
+
+  /* ---- Arr::query / shuffle / random ---- */
+  {
+    check('query flattens a plain object', Arr.query({ a: 1, b: 'x y' }) === 'a=1&b=x%20y', Arr.query({ a: 1, b: 'x y' }));
+    check('query nests with %5B..%5D', Arr.query({ user: { name: 'berry', roles: ['a', 'b'] } }) ===
+      'user%5Bname%5D=berry&user%5Broles%5D%5B0%5D=a&user%5Broles%5D%5B1%5D=b',
+      Arr.query({ user: { name: 'berry', roles: ['a', 'b'] } }));
+    check('query encodes the RFC3986 set', Arr.query({ q: "a'b!c*d(e)f~g" }) === 'q=a%27b%21c%2Ad%28e%29f%7Eg',
+      Arr.query({ q: "a'b!c*d(e)f~g" }));
+    check('query skips null and undefined', Arr.query({ a: null, b: undefined, c: 0 }) === 'c=0', Arr.query({ a: null, b: undefined, c: 0 }));
+
+    const source = [1, 2, 3, 4, 5, 6, 7, 8];
+    const shuffled = Arr.shuffle(source);
+    let moved = false;
+    for (let i = 0; i < source.length; i++) if (source[i] !== shuffled[i]) moved = true;
+    check('shuffle keeps the members and moves them',
+      shuffled.slice().sort((a, b) => a - b).join(',') === source.slice().sort((a, b) => a - b).join(',') && moved, '');
+    check('random(list) picks one member', source.indexOf(Arr.random(source)) >= 0, '');
+    check('random(list, 0) is an empty list (Laravel Collection::random(0))', JSON.stringify(Arr.random(source, 0)) === '[]',
+      JSON.stringify(Arr.random(source, 0)));
+    const two = Arr.random(source, 2);
+    check('random(list, 2) returns two distinct members', two.length === 2 && two[0] !== two[1] && source.indexOf(two[0]) >= 0,
+      JSON.stringify(two));
+    check('random with a count beyond length is capped', Arr.random([7, 8], 9).length === 2, '');
+    check('random does not mutate', JSON.stringify(source) === '[1,2,3,4,5,6,7,8]', '');
+  }
+
+  /* ---- Arr::sortRecursive / toCssClasses / toCssStyles ---- */
+  {
+    check('sortRecursive sorts a list', JSON.stringify(Arr.sortRecursive([3, 1, 2])) === '[1,2,3]', '');
+    check('sortRecursive sorts assoc keys', JSON.stringify(Arr.sortRecursive({ c: 1, a: 2, b: 3 })) === '{"a":2,"b":3,"c":1}', '');
+    check('sortRecursive descends into nested objects',
+      JSON.stringify(Arr.sortRecursive({ z: { y: 1, a: 2 }, a: 3 })) === '{"a":3,"z":{"a":2,"y":1}}',
+      JSON.stringify(Arr.sortRecursive({ z: { y: 1, a: 2 }, a: 3 })));
+    check('sortRecursive sorts nested lists too', JSON.stringify(Arr.sortRecursive({ a: [3, 1] })) === '{"a":[1,3]}', '');
+    check('sortRecursive numeric keys sort numerically',
+      JSON.stringify(Arr.sortRecursive({ 2: 'two', 1: 'one', 10: 'ten' })) === '{"1":"one","2":"two","10":"ten"}', '');
+    check('sortRecursiveDesc reverses', JSON.stringify(Arr.sortRecursiveDesc([1, 3, 2])) === '[3,2,1]', '');
+
+    check('toCssClasses keeps truthy names', Arr.toCssClasses({ btn: true, 'btn-lg': true, disabled: false }) === 'btn btn-lg',
+      Arr.toCssClasses({ btn: true, 'btn-lg': true, disabled: false }));
+    check('toCssClasses keeps numeric classes', Arr.toCssClasses(['btn', 'btn-lg']) === 'btn btn-lg', '');
+    check('toCssClasses skips falsy values', Arr.toCssClasses({ a: 0, b: '', c: 1 }) === 'c', Arr.toCssClasses({ a: 0, b: '', c: 1 }));
+    check('toCssClasses wraps a string', Arr.toCssClasses('btn') === 'btn', Arr.toCssClasses('btn'));
+    // Named entries are FLAGS; only a numeric entry emits its value.
+    check('toCssStyles named entries are flags', Arr.toCssStyles({ 'margin-top': '10px' }) === 'margin-top;',
+      Arr.toCssStyles({ 'margin-top': '10px' }));
+    check('toCssStyles drops falsy named entries', Arr.toCssStyles({ 'margin-top': 0 }) === '', '');
+    check('toCssStyles numeric entries emit the style text', Arr.toCssStyles(['color:red', 'font: bold']) === 'color:red; font: bold;',
+      Arr.toCssStyles(['color:red', 'font: bold']));
+    check('toCssStyles numeric entries strip repeat semicolons', Arr.toCssStyles(['m:4px;;;']) === 'm:4px;',
+      Arr.toCssStyles(['m:4px;;;']));
+  }
+
+  /* ---- Str::title (MB_CASE_TITLE) + text polish ---- */
+  {
+    // \b[a-z] was the old port: JS sees no boundary between '_' and 'c',
+    // so 'ada_berry_chan' came back 'Ada_berry_chan'.
+    check('title capitalises after non-letters (MB_CASE_TITLE)', Str.title('ada_berry_chan') === 'Ada_Berry_Chan',
+      Str.title('ada_berry_chan'));
+    check('title still works on spaces', Str.title('hello world') === 'Hello World', Str.title('hello world'));
+
+    check('afterLast takes the tail after the LAST match', Str.afterLast('a/b/c/d', '/') === 'd', Str.afterLast('a/b/c/d', '/'));
+    check('afterLast empty when absent', Str.afterLast('a/b', 'x') === '', '');
+    check('beforeLast takes the head before the LAST match', Str.beforeLast('a/b/c/d', '/') === 'a/b/c', '');
+    check('beforeLast empty when absent', Str.beforeLast('a/b', 'x') === '', '');
+    check('between spans the FIRST from and the LAST to', Str.between('{a}{b}{c}', '{', '}') === 'a}{b}{c',
+      Str.between('{a}{b}{c}', '{', '}'));
+    check('between guards an empty separator', Str.between('abc', '', 'c') === 'abc', '');
+    check('betweenFirst spans the FIRST to', Str.betweenFirst('{a}{b}{c}', '{', '}') === 'a',
+      Str.betweenFirst('{a}{b}{c}', '{', '}'));
+    check('betweenFirst guards an empty separator', Str.betweenFirst('abc', '{', '') === 'abc', '');
+
+    check('finish strips repeats and adds one', Str.finish('abc///', '/') === 'abc/', Str.finish('abc///', '/'));
+    check('finish adds the cap when missing', Str.finish('abc', '/') === 'abc/', '');
+    check('finish escapes regex chars in the cap', Str.finish('a[..]', '.') === 'a[..].', Str.finish('a[..]', '.'));
+    check('start strips repeats at the front', Str.start('///abc', '/') === '/abc', Str.start('///abc', '/'));
+    check('start with an empty prefix is a no-op', Str.start('abc', '') === 'abc', '');
+
+    check('isAscii true for plain text', Str.isAscii('berry chan') === true, '');
+    check('isAscii rejects non-ASCII', Str.isAscii('berry chané') === false, '');
+    check('substrCount counts occurrences', Str.substrCount('ab-cd-ef', '-') === 2, '');
+    check('substrCount counts non-overlapping', Str.substrCount('aaaa', 'aa') === 2, '');
+    check('substrCount honours the offset', Str.substrCount('ab_ab_ab', 'ab', 3) === 2, '');
+    check('substrCount honours offset+length', Str.substrCount('ab_ab_ab', 'ab', 0, 5) === 2, '');
+    check('substrCount returns 0 for an empty needle', Str.substrCount('abc', '') === 0, '');
+
+    check('initials takes the first letter of each word', Str.initials('Ada Lovelace Berry') === 'ALB', Str.initials('Ada Lovelace Berry'));
+    check('initials keeps the raw case by default', Str.initials('Ada Lovelace') === 'AL', '');
+    check('initials can capitalize', Str.initials('ada lovelace', true) === 'AL', '');
+    check('ucsplit splits before capitals', JSON.stringify(Str.ucsplit('AdaBerryChan')) === '["Ada","Berry","Chan"]',
+      JSON.stringify(Str.ucsplit('AdaBerryChan')));
+    check('ucsplit on a single-cap word', JSON.stringify(Str.ucsplit('Berry')) === '["Berry"]', '');
+    check('headline titles a multi-word value', Str.headline('the quick brown fox') === 'The Quick Brown Fox',
+      Str.headline('the quick brown fox'));
+    check('headline splits a camel word', Str.headline('berryChan') === 'Berry Chan', Str.headline('berryChan'));
+    check('headline joins snake on underscores', Str.headline('berry_chan_web') === 'Berry Chan Web',
+      Str.headline('berry_chan_web'));
+    check('headline drops dashes into spaces', Str.headline('berry-chan') === 'Berry Chan', Str.headline('berry-chan'));
+    check('apa keeps minor words lowercase midphrase', Str.apa('the lord of the rings') === 'The Lord of the Rings',
+      Str.apa('the lord of the rings'));
+    check('apa capitalizes a hyphenated major word', Str.apa('well-known truth') === 'Well-Known Truth', Str.apa('well-known truth'));
+    check('apa capitalizes after end punctuation', Str.apa('a tale. of two cities') === 'A Tale. Of Two Cities',
+      Str.apa('a tale. of two cities'));
+    check('apa capitalizes the first word even if minor', Str.apa('of mice and men') === 'Of Mice and Men',
+      Str.apa('of mice and men'));
+
+    check('str().between() chains', str('{a}{b}').between('{', '}').toString() === 'a}{b', str('{a}{b}').between('{', '}').toString());
+    check('str().finish() chains', str('abc/').finish('/').toString() === 'abc/', str('abc/').finish('/').toString());
+    check('str().headline() chains', str('berry_chan').headline().toString() === 'Berry Chan', str('berry_chan').headline().toString());
+    check('str().apa() chains', str('of mice').apa().toString() === 'Of Mice', str('of mice').apa().toString());
+    check('str().isAscii() answers on the object', str('ok').isAscii() === true && str('é').isAscii() === false, '');
+  }
+}
+
+
 section('live HTTP: subprocess server + native client');
 /* ------------------------------------------------------------------ */
 {
