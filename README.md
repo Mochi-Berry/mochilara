@@ -9,7 +9,7 @@ every shim is documented below).
 repo:    MochiLara
 engine:  mbjs (MochiBerry 0.0.4_alpha)
 lang:    JavaScript (mochiberry) + C99 (native core)
-status:  green — scripts/test-framework.js: 619 passed / 0 failed
+status:  green — scripts/test-framework.js: 1020 passed / 0 failed
 ```
 
 ## Why
@@ -95,7 +95,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (747 checks)
+│  ├─ test-framework.js          the suite (1020 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -378,7 +378,28 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **899 / 899 checks pass** (current, three consecutive runs) — the extra 96
+- **1020 / 1020 checks pass** (current, three consecutive runs) — the extra 121
+  cover Group J, a Laravel 12.x `SupportCollectionTest` / `SupportStrTest` /
+  `SupportStringableTest` vector sweep: `duplicates` / `duplicatesStrict`
+  (loose `==` with value-order array equality, plus the by-key variants),
+  `whereIn` / `whereInStrict` / `whereNotIn` / `whereNotInStrict`,
+  `value()` (data_has semantics — a present `null` / `''` / `0` counts as
+  found, a missing key does not), `pop(n)` / `shift(n)` (the count is captured
+  once, so an oversized `pop(6)` removes everything), `sliding` (Laravel's
+  `floor((n - size) / step) + 1` window formula, including the `size < 1`
+  exception), `skipUntil` / `skipWhile` / `takeUntil` / `takeWhile`,
+  `split` / `splitIn` (the `count < 1` exception), `chunkWhile`,
+  `eachSpread` / `mapSpread` / `mapWithKeys` / `mapToGroups` / `flatMap`,
+  and `Str::position` / `remove` / `reverse` / `take` / `swap` / `excerpt` /
+  `wordWrap` / `replaceArray` / `replaceFirst` / `replaceLast` /
+  `replaceMatches` / `squish` / `substrCount`, plus the matching `Stringable`
+  chains.  Four real port bugs surfaced here: `after` / `before` /
+  `afterLast` / `beforeLast` returned `''` when the needle was missing
+  (Laravel returns the subject unchanged), `pop` / `shift` recomputed their
+  count inside the shrinking loop, `value()` filtered nulls instead of using
+  `data_has`, and `mapWithKeys` dropped the extra pairs of a multi-pair
+  object.
+- **899 / 899 checks pass** — the extra 96
   cover Group I, an `Arr` parity sweep plus `Str` text polish:
   `undot`/`dot` (flat dot-keys) / `exists` (direct key, not dot path) / `take`
   (negative takes from the end) / `pull` (mutating, like Laravel's by-reference) /
@@ -508,6 +529,14 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   (Laravel's `Collection::random(0)` ships a warning and an empty
   collection); and `Arr::pull()` mutates its source, like Laravel's
   by-reference signature.
+- **`Collection::mapWithKeys()` surfaces a PHP assoc array as ONE object
+  item.** Laravel's keyed collection has no honest JS counterpart here, so
+  `collect([...]).mapWithKeys(cb).all()` yields `[{ ...pairs }]` rather than a
+  flat object. The suite asserts this shape on purpose; `mapToGroups` (which
+  returns a real Collection) is unaffected.
+- **`Str::position()` reports a missing needle as `-1`**, not Laravel's
+  `false` — the JS-idiom the port keeps consistently (a found position is
+  always an integer `>= 0`). `substrCount` and `swap` keep PHP semantics.
 - **Session drivers: `array`, `file`, `database` only.** Laravel's `cookie`
   driver is out of scope (it needs the response pipeline to carry signed data),
   and `memcached`/`redis` need native drivers this runtime does not have.
