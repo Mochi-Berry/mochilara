@@ -9,7 +9,7 @@ every shim is documented below).
 repo:    MochiLara
 engine:  mbjs (MochiBerry 0.0.4_alpha)
 lang:    JavaScript (mochiberry) + C99 (native core)
-status:  green — scripts/test-framework.js: 1020 passed / 0 failed
+status:  green — scripts/test-framework.js: 1069 passed / 0 failed
 ```
 
 ## Why
@@ -65,7 +65,7 @@ MochiLara/
 │     ├─ testing.js               TestResponse, Http::fake, database assertions
 │     ├─ context.js               the Context facade (Laravel 11)
 │     ├─ defer.js                 defer() / once() helpers + drain after response
-│     ├─ numbers.js               Number:: format/currency/percentage/fileSize/ordinal/forHumans/spell/pairs
+│     ├─ numbers.js               Number:: format/currency/percentage/parse/parseInt/parseFloat + locale table
 │     ├─ rules.js                 Rule object for validation (unique/exists/custom)
 │     ├─ jobs.js                  Job base + dispatch()/dispatchSync()/dispatchLater()
 │     ├─ passwords.js             password reset broker (Laravel's `Password`)
@@ -95,7 +95,7 @@ MochiLara/
 │  ├─ native/mochilara_features.c feature probes (ABI, socket opts)
 │  └─ lib/mochilara_x86_64.dll   built binary (x86_64-windows)
 ├─ scripts/
-│  ├─ test-framework.js          the suite (1020 checks)
+│  ├─ test-framework.js          the suite (1069 checks)
 │  ├─ server-under-test.js       live integration server (port 18723)
 │  └─ mock-s3.js                 S3-compatible mock used by the s3 disk section
 └─ vendor/                       fetched reference repos + notes
@@ -293,7 +293,13 @@ same way (parity of form, not a port of PHP code):
   `once('name')->with(fn)` memoises per branch.
 - **`Number` helper** — `Number.format(1234567.891, 2)` → `1,234,567.89`,
   `currency`, `percentage`, `fileSize`, `abbreviate`, `ordinal`, `forHumans`,
-  `spell`/`spellOrdinal`, `pairs`, `clamp`, `sum`. Laravel's rounding is
+  `spell`/`spellOrdinal`, `pairs`, `clamp`, `sum`, plus `parse` / `parseInt` /
+  `parseFloat` (ICU-lenient parsing: group separator and any whitespace
+  stripped; returns `false` on garbage, like PHP) and `useLocale` /
+  `withLocale` / `useCurrency` / `withCurrency` / `defaultLocale` /
+  `defaultCurrency` process-state juggling. `format` / `currency` /
+  `percentage` accept a locale (`en`/`de`/`fr`/`ru`/`sv`, table-driven) or use
+  the process default; other locales fall back to English. Laravel's rounding is
   reproduced: half-even over the double's exact decimal expansion for the
   DECIMAL/PERCENT styles, and over its shortest decimal for CURRENCY — which
   is why `currency(5.325)` is `$5.32` while `percentage(0.12345, 4)` is
@@ -378,7 +384,17 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
   markAsRead, and the no-transport refusals).
 - **373 / 373 checks pass** — the extra 12 cover storage visibility
   (`put(path, data, 'public')`, `setVisibility()`/`getVisibility()`).
-- **1020 / 1020 checks pass** (current, three consecutive runs) — the extra 121
+- **1069 / 1069 checks pass** (current, three consecutive runs) — the extra 49
+  cover Group K, the `SupportNumberTest` locale vectors: `Numbers.parse` /
+  `parseInt` / `parseFloat` (ICU-lenient parsing: group separator and any
+  whitespace stripped, per-locale decimal sign), `format` / `currency` /
+  `percentage` for `en` / `de` / `fr` / `ru` / `sv`, and the
+  `useLocale` / `useCurrency` / `withLocale` / `withCurrency` /
+  `defaultLocale` / `defaultCurrency` process-state juggling.  The locale
+  table is transcribed from Laravel's own test vectors (fr grouping is
+  U+202F, ru/sv grouping is U+00A0) — ICU is not available on this runtime,
+  so other locales fall back to English.
+- **1020 / 1020 checks pass** — the extra 121
   cover Group J, a Laravel 12.x `SupportCollectionTest` / `SupportStrTest` /
   `SupportStringableTest` vector sweep: `duplicates` / `duplicatesStrict`
   (loose `==` with value-order array equality, plus the by-key variants),
@@ -485,12 +501,14 @@ Run on this host against `E:/bcf/mochiberry/build_manual/mbjs.exe`:
 - **`Lottery` is deterministic but not truly random.** The bucket comes from
   `sha256(seed|scope)`, so a 50% rollout is stable per scope — that is the
   point, but the distribution is hash-based, not a PRNG.
-- **`Number` uses a fixed English locale** (`1,234.56`); ICU/intl is not
-  available on the runtime, so locale-aware formats (`de`'s `123.456.789`,
-  `fr`'s narrow no-break space grouping) are not emulated, and `percentage`
-  always renders the sign and `%` in the en order. `format`'s third and
-  fourth parameters are Laravel's `maxPrecision`/`locale`; separator
-  overrides live on `options.decimal`/`options.thousands` instead.
+- **`Number` locale support is a fixed 5-locale table, not ICU/CLDR.**
+  `en`, `de`, `fr`, `ru`, `sv` are transcribed from `SupportNumberTest`'s
+  vectors (fr groups with U+202F, ru/sv with U+00A0; `de`/`fr` currency
+  suffixes with a NBSP). Any other locale falls back to English, the narrow
+  separators come from the table rather than CLDR, and `percentage` still
+  renders the sign and `%` in the en order. `format`'s third/fourth
+  parameters are Laravel's `maxPrecision`/`locale`; separator overrides live
+  on `options.decimal`/`options.thousands` and still win over the locale table.
 - **`Socialite`'s token exchange is synchronous** (the native HTTP client is
   blocking). A provider must be `stateless` or pass the same state it was
   created with, otherwise `user()` throws on a mismatch.

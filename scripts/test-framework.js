@@ -3079,6 +3079,65 @@ section('group J: Collection window ops + Str parity (Laravel suite vectors)');
 }
 
 
+/* ------------------------------------------------------------------ */
+section('group K: Number locale-aware format/parse (Laravel SupportNumberTest vectors)');
+/* Locale table is transcribed from Laravel's SupportNumberTest vectors
+ * (en/de/fr/ru/sv); fr uses U+202F for grouping, ru/sv use U+00A0. ICU is not
+ * available on this runtime, so other locales fall back to English. */
+{
+  const NBSP = '\u00A0';
+  const NNBSP = '\u202F';
+  check('format en', String(Numbers.format(123456789, null, null, 'en')) === String('123,456,789'), String(Numbers.format(123456789, null, null, 'en')));
+  check('format de', String(Numbers.format(123456789, null, null, 'de')) === String('123.456.789'), String(Numbers.format(123456789, null, null, 'de')));
+  check('format fr', String(Numbers.format(123456789, null, null, 'fr')) === String('123' + NNBSP + '456' + NNBSP + '789'), String(Numbers.format(123456789, null, null, 'fr')));
+  check('format ru', String(Numbers.format(123456789, null, null, 'ru')) === String('123' + NBSP + '456' + NBSP + '789'), String(Numbers.format(123456789, null, null, 'ru')));
+  check('format sv', String(Numbers.format(123456789, null, null, 'sv')) === String('123' + NBSP + '456' + NBSP + '789'), String(Numbers.format(123456789, null, null, 'sv')));
+  check('format de 2dp', String(Numbers.format(1234567.891, 2, null, 'de')) === String('1.234.567,89'), String(Numbers.format(1234567.891, 2, null, 'de')));
+  check('format fr 2dp', String(Numbers.format(1234567.891, 2, null, 'fr')) === String('1' + NNBSP + '234' + NNBSP + '567,89'), String(Numbers.format(1234567.891, 2, null, 'fr')));
+  check('currency eur de', String(Numbers.currency(1, 'EUR', 'de')) === String('1,00' + NBSP + '€'), String(Numbers.currency(1, 'EUR', 'de')));
+  check('currency usd de', String(Numbers.currency(1, 'USD', 'de')) === String('1,00' + NBSP + '$'), String(Numbers.currency(1, 'USD', 'de')));
+  check('currency gbp de', String(Numbers.currency(1, 'GBP', 'de')) === String('1,00' + NBSP + '£'), String(Numbers.currency(1, 'GBP', 'de')));
+  check('currency usd de big', String(Numbers.currency(123456789.12345, 'USD', 'de')) === String('123.456.789,12' + NBSP + '$'), String(Numbers.currency(123456789.12345, 'USD', 'de')));
+  check('currency eur de big', String(Numbers.currency(123456789.12345, 'EUR', 'de')) === String('123.456.789,12' + NBSP + '€'), String(Numbers.currency(123456789.12345, 'EUR', 'de')));
+  check('currency usd fr', String(Numbers.currency(1234.56, 'USD', 'fr')) === String('1' + NNBSP + '234,56' + NBSP + '$US'), String(Numbers.currency(1234.56, 'USD', 'fr')));
+  check('currency eur fr', String(Numbers.currency(1234.56, 'EUR', 'fr')) === String('1' + NNBSP + '234,56' + NBSP + '€'), String(Numbers.currency(1234.56, 'EUR', 'fr')));
+  check('currency en usd', String(Numbers.currency(1000, 'USD')) === String('$1,000.00'), String(Numbers.currency(1000, 'USD')));
+  check('currency en eur', String(Numbers.currency(1000, 'EUR')) === String('€1,000.00'), String(Numbers.currency(1000, 'EUR')));
+  check('currency en gbp', String(Numbers.currency(1000, 'GBP')) === String('£1,000.00'), String(Numbers.currency(1000, 'GBP')));
+  check('currency negative de', String(Numbers.currency(-5, 'USD', 'de')) === String('-5,00' + NBSP + '$'), String(Numbers.currency(-5, 'USD', 'de')));
+  check('currency precision de', String(Numbers.currency(10.252, 'USD', 'de', 0)) === String('10' + NBSP + '$'), String(Numbers.currency(10.252, 'USD', 'de', 0)));
+  check('percentage en', String(Numbers.percentage(0.42)) === String('0%'), String(Numbers.percentage(0.42)));
+  check('percentage 2dp', String(Numbers.percentage(0.12345, 4)) === String('0.1235%'), String(Numbers.percentage(0.12345, 4)));
+  check('percentage de', String(Numbers.percentage(12.3456, 2, null, 'de')) === String('12,35%'), String(Numbers.percentage(12.3456, 2, null, 'de')));
+  check('parse 1234', String(Numbers.parse('1,234')) === String(1234), String(Numbers.parse('1,234')));
+  check('parse 1234.5', String(Numbers.parse('1,234.5')) === String(1234.5), String(Numbers.parse('1,234.5')));
+  check('parse 1234.56', String(Numbers.parse('1,234.56')) === String(1234.56), String(Numbers.parse('1,234.56')));
+  check('parse negative', String(Numbers.parse('-1,234.56')) === String(-1234.56), String(Numbers.parse('-1,234.56')));
+  check('parse de', String(Numbers.parse('1.234,56', 'de')) === String(1234.56), String(Numbers.parse('1.234,56', 'de')));
+  check('parse fr', String(Numbers.parse('1 234,56', 'fr')) === String(1234.56), String(Numbers.parse('1 234,56', 'fr')));
+  check('parse fr NNBSP', String(Numbers.parse('1' + NNBSP + '234,56', 'fr')) === String(1234.56), String(Numbers.parse('1' + NNBSP + '234,56', 'fr')));
+  check('parse ru NBSP', String(Numbers.parse('1' + NBSP + '234,56', 'ru')) === String(1234.56), String(Numbers.parse('1' + NBSP + '234,56', 'ru')));
+  check('parseInt ', String(Numbers.parseInt('1,234')) === String(1234), String(Numbers.parseInt('1,234')));
+  check('parseInt frac', String(Numbers.parseInt('1,234.5')) === String(1234), String(Numbers.parseInt('1,234.5')));
+  check('parseInt neg', String(Numbers.parseInt('-1,234.56')) === String(-1234), String(Numbers.parseInt('-1,234.56')));
+  check('parseInt de', String(Numbers.parseInt('1.234,56', 'de')) === String(1234), String(Numbers.parseInt('1.234,56', 'de')));
+  check('parseFloat', String(Numbers.parseFloat('1,234.5')) === String(1234.5), String(Numbers.parseFloat('1,234.5')));
+  check('parse garbage', String(Numbers.parse('abc')) === String(false), String(Numbers.parse('abc')));
+  check('defaultLocale start', String(Numbers.defaultLocale()) === String('en'), String(Numbers.defaultLocale()));
+  check('defaultCurrency start', String(Numbers.defaultCurrency()) === String('USD'), String(Numbers.defaultCurrency()));
+  check('withLocale fr', String(Numbers.withLocale('fr', function () { return Numbers.format(123456789); })) === String('123' + NNBSP + '456' + NNBSP + '789'), String(Numbers.withLocale('fr', function () { return Numbers.format(123456789); })));
+  check('withLocale restores', String(Numbers.defaultLocale()) === String('en'), String(Numbers.defaultLocale()));
+  check('useLocale de', String((function () { Numbers.useLocale('de'); var r = Numbers.format(123456789); Numbers.useLocale('en'); return r; })()) === String('123.456.789'), String((function () { Numbers.useLocale('de'); var r = Numbers.format(123456789); Numbers.useLocale('en'); return r; })()));
+  check('defaultLocale after restore', String(Numbers.defaultLocale()) === String('en'), String(Numbers.defaultLocale()));
+  check('useCurrency EUR', String((function () { Numbers.useCurrency('EUR'); var r = Numbers.currency(1000); Numbers.useCurrency('USD'); return r; })()) === String('€1,000.00'), String((function () { Numbers.useCurrency('EUR'); var r = Numbers.currency(1000); Numbers.useCurrency('USD'); return r; })()));
+  check('defaultCurrency restored', String(Numbers.defaultCurrency()) === String('USD'), String(Numbers.defaultCurrency()));
+  check('withCurrency de', String(Numbers.withCurrency('EUR', function () { return Numbers.currency(1, '', 'de'); })) === String('1,00' + NBSP + '€'), String(Numbers.withCurrency('EUR', function () { return Numbers.currency(1, '', 'de'); })));
+  check('withCurrency restores', String(Numbers.defaultCurrency()) === String('USD'), String(Numbers.defaultCurrency()));
+  check('format en regression', String(Numbers.format(1234567.891, 2)) === String('1,234,567.89'), String(Numbers.format(1234567.891, 2)));
+  check('currency regression', String(Numbers.currency(5.325)) === String('$5.32'), String(Numbers.currency(5.325)));
+  check('format infinity', String(Numbers.format(Infinity)) === String('∞'), String(Numbers.format(Infinity)));
+}
+
 section('live HTTP: subprocess server + native client');
 /* ------------------------------------------------------------------ */
 {
