@@ -39,7 +39,7 @@ so a mutually recursive host<->lane call chain terminates instead of deadlocking
 Lane (use a native-module-capable binary):
 ```
 cd E:\bcf\mochilara
-E:\bcf\mochiberry\build_delta\mbjs.exe -m scripts/bridge-lane.js
+E:\bcf\mochiberry\build\mbjs.exe -m scripts/bridge-lane.js  (build_delta copy also works)
 ```
 Host:
 ```
