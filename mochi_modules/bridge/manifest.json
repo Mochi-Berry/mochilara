@@ -1,0 +1,25 @@
+{
+  "name": "bridge",
+  "version": "1.0.0",
+  "type": "js-module",
+  "description": "bridge-v1 interface: the loopback envelope a LaravelCpp harness uses to reach the MochiLara lane. Pure JS; no native code (P5 adds an optional C ABI).",
+  "status": "built-and-verified",
+  "entry_point": "bridge.js",
+  "exports": [
+    "BRIDGE_VERSION",
+    "DISPATCH_PATH",
+    "HEALTH_PATH",
+    "createBridge",
+    "dispatchEnvelope",
+    "healthEnvelope",
+    "sign",
+    "verify"
+  ],
+  "files": [
+    "bridge.js",
+    "server.js",
+    "contract/bridge-v1.json"
+  ],
+  "js_binding": "../../node_modules/mochilara",
+  "contract": "contract/bridge-v1.json"
+}
