@@ -15,7 +15,11 @@ import {
   HEALTH_PATH,
   SIGNATURE_HEADER,
   TIMESTAMP_HEADER,
+  MAX_HOPS,
   createBridge,
+  createHostClient,
+  InProcessHostTransport,
+  dispatchEnvelope,
   envelopeError,
   sign,
 } from '../mochi_modules/bridge/bridge.js';
@@ -41,6 +45,23 @@ app.post('/echo', (req, res) => res.json({ echo: req.body }));
 // The lane is unsigned unless MOCHI_BRIDGE_SECRET is configured, so the
 // happy-path checks use a secretless bridge and the signature checks use a
 // guarded one.
+const hostApp = createApplication({ debug: true });
+hostApp.post('/mochi-inbound/whoami', (req, res) => res.json({ service: 'laravelcpp', host: true }));
+hostApp.post('/mochi-inbound/echo', (req, res) => {
+  let body = req.body;
+  if (typeof body !== 'string') {
+    try { body = JSON.stringify(body === undefined || body === null ? {} : body); }
+    catch (e) { body = ''; }
+  }
+  res.status(200).json({ echoed: body });
+});
+
+const hostTransport = new InProcessHostTransport((env) => dispatchEnvelope(hostApp, env, { secret: 'host-secret' }));
+const hostClient = createHostClient({ transport: hostTransport, secret: 'host-secret', maxHops: MAX_HOPS });
+const hostClientBadSecret = createHostClient({ transport: hostTransport, secret: 'wrong', maxHops: MAX_HOPS });
+const downTransport = { async send() { throw new Error('connection refused'); } };
+const downClient = createHostClient({ transport: downTransport, maxHops: MAX_HOPS });
+
 const bridge = createBridge(app);
 const guarded = createBridge(app, { secret: 'selfcheck-secret' });
 
@@ -124,6 +145,45 @@ check('unsigned request rejected when a secret is set', unsigned.status === 401,
 const err = envelopeError('e1', 503, 'bridge_unavailable', 'lane down');
 check('error envelope status', err.status === 503);
 check('error envelope body', String(err.body).includes('bridge_unavailable'), err.body);
+
+// 10. lane -> host: happy path
+const hostWhoami = await hostClient.call({ v: BRIDGE_VERSION, id: 'h1', method: 'POST', path: '/mochi-inbound/whoami', headers: {}, body: '' });
+check('lane->host whoami status 200', hostWhoami.status === 200, hostWhoami.body);
+check('lane->host whoami body', String(hostWhoami.body).includes('laravelcpp'), hostWhoami.body);
+
+const hostEcho = await hostClient.call({ v: BRIDGE_VERSION, id: 'h2', method: 'POST', path: '/mochi-inbound/echo', headers: { 'content-type': 'application/json' }, body: '{"a":1}' });
+check('lane->host echo status 200', hostEcho.status === 200, hostEcho.body);
+check('lane->host echo body', String(hostEcho.body).includes('echoed'), hostEcho.body);
+
+// 11. lane -> host: bad version
+const hostBadVer = await hostClient.call({ v: 99, id: 'h3', method: 'POST', path: '/mochi-inbound/whoami', headers: {}, body: '' });
+check('lane->host bad version 400', hostBadVer.status === 400, hostBadVer.body);
+check('lane->host bad version code', String(hostBadVer.body).includes('bad_version'), hostBadVer.body);
+
+// 12. lane -> host: unknown route
+const hostMissing = await hostClient.call({ v: BRIDGE_VERSION, id: 'h4', method: 'POST', path: '/nope', headers: {}, body: '' });
+check('lane->host unknown route 404', hostMissing.status === 404, 'status=' + hostMissing.status);
+
+// 13. lane -> host: bad signature
+const hostBadSig = await hostClientBadSecret.call({ v: BRIDGE_VERSION, id: 'h5', method: 'POST', path: '/mochi-inbound/echo', headers: { 'content-type': 'application/json' }, body: '{"a":1}' });
+check('lane->host bad signature 401', hostBadSig.status === 401, 'status=' + hostBadSig.status);
+
+// 14. lane -> host: host down
+const hostDown = await downClient.call({ v: BRIDGE_VERSION, id: 'h6', method: 'POST', path: '/mochi-inbound/whoami', headers: {}, body: '' });
+check('lane->host down 503', hostDown.status === 503, hostDown.body);
+check('lane->host down code', String(hostDown.body).includes('host_unavailable'), hostDown.body);
+
+// 15. deep-hop refusal (client side)
+const deepClient = await hostClient.call({ v: BRIDGE_VERSION, id: 'h7', method: 'POST', path: '/mochi-inbound/whoami', headers: {}, body: '', hop: MAX_HOPS });
+check('lane->host deep hop refused', deepClient.status === 429, deepClient.body);
+check('lane->host deep hop code', String(deepClient.body).includes('loop_limit'), deepClient.body);
+
+// 16. deep-hop refusal (dispatch side)
+const deepDispatch = await dispatchEnvelope(hostApp, { v: BRIDGE_VERSION, id: 'h8', method: 'POST', path: '/mochi-inbound/whoami', headers: {}, body: '', hop: MAX_HOPS + 1 }, { secret: 'host-secret' });
+check('host dispatch deep hop refused', deepDispatch.status === 429, deepDispatch.body);
+check('host dispatch deep hop code', String(deepDispatch.body).includes('loop_limit'), deepDispatch.body);
+
+// 17. host -> lane already covered above (23 original checks); envelope error shape already checked.
 
 console.log('');
 console.log(passed + ' passed / ' + failed + ' failed');
