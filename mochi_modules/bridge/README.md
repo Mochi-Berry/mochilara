@@ -48,3 +48,11 @@ cd E:\bcf\mochilara-cpp
 ```
 
 See `docs/mochi-integration.md` in the LaravelCPP fork for the merge playbook.
+
+## P8 context propagation
+
+Host->lane envelopes carry a `context` object (user identity/attributes and
+request metadata: method, path, locale). `dispatchEnvelope` forwards it as the
+`x-mochi-context` request header (JSON) so lane routes can make decisions.
+Lane->host calls re-use the same envelope; hop counting and signatures are
+unchanged.

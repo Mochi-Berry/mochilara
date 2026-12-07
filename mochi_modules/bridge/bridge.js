@@ -96,6 +96,12 @@ export async function dispatchEnvelope(app, envelope, options) {
   const query = String(envelope.query || '');
   const body = String(envelope.body === undefined || envelope.body === null ? '' : envelope.body);
   const headers = lowerHeaders(envelope.headers);
+  if (envelope.context !== undefined && envelope.context !== null) {
+    if (headers['x-mochi-context'] === undefined) {
+      try { headers['x-mochi-context'] = JSON.stringify(envelope.context); }
+      catch (e) { headers['x-mochi-context'] = String(envelope.context); }
+    }
+  }
 
   if (opts.secret) {
     const ok = verify(

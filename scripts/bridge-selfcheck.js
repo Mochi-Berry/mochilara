@@ -42,6 +42,20 @@ app.get('/', (req, res) => res.json({ route: 'home' }));
 app.get('/hello/:name', (req, res) => res.json({ hello: req.params.name }));
 app.post('/echo', (req, res) => res.json({ echo: req.body }));
 
+app.get('/access-demo', async (req, res) => {
+  let ctx = {};
+  try { ctx = JSON.parse(req.headers['x-mochi-context'] || '{}'); } catch (e) { ctx = {}; }
+  const user = (ctx.user && ctx.user.id) ? String(ctx.user.id) : 'anonymous';
+  const resource = (req.query && req.query.resource) ? String(req.query.resource) : 'public';
+  if (String(resource).startsWith('private-') && user === 'anonymous') {
+    return res.status(403).json({ allowed: false, reason: 'authentication required' });
+  }
+  const rec = await hostClient.call({ v: BRIDGE_VERSION, id: 'lane-' + String(Date.now()), method: 'POST', path: '/mochi-inbound/record', headers: { 'content-type': 'application/json' }, body: '' });
+  let record = null;
+  try { record = JSON.parse(rec.body); } catch (e) { record = rec.body; }
+  res.status(200).json({ allowed: true, resource, user, record });
+});
+
 // The lane is unsigned unless MOCHI_BRIDGE_SECRET is configured, so the
 // happy-path checks use a secretless bridge and the signature checks use a
 // guarded one.
@@ -54,6 +68,11 @@ hostApp.post('/mochi-inbound/echo', (req, res) => {
     catch (e) { body = ''; }
   }
   res.status(200).json({ echoed: body });
+});
+
+hostApp.post('/mochi-inbound/record', (req, res) => {
+  const resource = (req.query && req.query.resource) ? String(req.query.resource) : 'public';
+  res.status(200).json({ id: 'rec-1', owner: 'host', value: 'host-owned record', resource });
 });
 
 const hostTransport = new InProcessHostTransport((env) => dispatchEnvelope(hostApp, env, { secret: 'host-secret' }));
@@ -89,7 +108,7 @@ check('contract signature header matches code', !!contract && contract.signature
 const health = bridge.health();
 check('health version', health.v === BRIDGE_VERSION);
 check('health service', health.service === 'mochilara');
-check('health routes counted', health.routes === 3, 'routes=' + health.routes);
+check('health routes counted', health.routes === 4, 'routes=' + health.routes);
 
 // 3. a happy GET
 const hello = await bridge.dispatch({ v: 1, id: 'a1', method: 'GET', path: '/hello/berry', headers: {} });
@@ -184,6 +203,17 @@ check('host dispatch deep hop refused', deepDispatch.status === 429, deepDispatc
 check('host dispatch deep hop code', String(deepDispatch.body).includes('loop_limit'), deepDispatch.body);
 
 // 17. host -> lane already covered above (23 original checks); envelope error shape already checked.
+
+// 18. P8 host->lane->host new flow: happy path
+const accessHappy = await bridge.dispatch({ v: BRIDGE_VERSION, id: 'p8h', method: 'GET', path: '/access-demo', query: 'resource=public', headers: {}, context: { user: { id: 'anonymous' }, request: { method: 'GET', path: '/mochi/access-demo', locale: 'en' } } });
+check('p8 happy status 200', accessHappy.status === 200, accessHappy.body);
+check('p8 happy allowed', String(accessHappy.body).includes('"allowed":true'), accessHappy.body);
+check('p8 happy record', String(accessHappy.body).includes('host-owned record'), accessHappy.body);
+
+// 19. P8 reject path
+const accessReject = await bridge.dispatch({ v: BRIDGE_VERSION, id: 'p8r', method: 'GET', path: '/access-demo', query: 'resource=private-x', headers: {}, context: { user: { id: 'anonymous' }, request: { method: 'GET', path: '/mochi/access-demo', locale: 'en' } } });
+check('p8 reject status 403', accessReject.status === 403, 'status=' + accessReject.status);
+check('p8 reject reason', String(accessReject.body).includes('authentication required'), accessReject.body);
 
 console.log('');
 console.log(passed + ' passed / ' + failed + ' failed');
