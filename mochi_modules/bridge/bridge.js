@@ -12,6 +12,7 @@
 
 import { Request, Response, BufferLength } from '../../node_modules/mochilara/src/http.js';
 import { sha256, hmacSha256, timingSafeEqual } from '../../node_modules/mochilara/src/hash.js';
+import { Http } from '../../node_modules/mochilara/src/http-client.js';
 
 export const BRIDGE_VERSION = 1;
 export const DISPATCH_PATH = '/__mochi/dispatch';
@@ -19,6 +20,10 @@ export const HEALTH_PATH = '/__mochi/health';
 export const VERSION_HEADER = 'x-mochi-bridge';
 export const TIMESTAMP_HEADER = 'x-mochi-timestamp';
 export const SIGNATURE_HEADER = 'x-mochi-signature';
+
+export const MAX_HOPS = 4;
+export const HOST_DEFAULT_PORT = 8000;
+export const INBOUND_DISPATCH_PATH = '/mochi-inbound/dispatch';
 
 /**
  * "<timestamp>\n<METHOD>\n<path>\n<sha256hex(body)>" — the exact bytes both
@@ -82,6 +87,10 @@ export async function dispatchEnvelope(app, envelope, options) {
   if (Number(envelope.v) !== BRIDGE_VERSION) {
     return envelopeError(id, 400, 'bad_version', 'unsupported bridge version: ' + String(envelope.v));
   }
+  const hop = Number(envelope.hop) || 0;
+  if (hop > MAX_HOPS) {
+    return envelopeError(id, 429, 'loop_limit', 'max hop count exceeded');
+  }
   const method = String(envelope.method || 'GET').toUpperCase();
   const path = String(envelope.path || '/');
   const query = String(envelope.query || '');
@@ -140,6 +149,88 @@ export function createBridge(app, options) {
     },
     dispatch(envelope) {
       return dispatchEnvelope(app, envelope, opts);
+    },
+  };
+}
+
+/** Transport abstraction used in both directions (lane<->host). */
+export class InProcessHostTransport {
+  constructor(dispatchFn) {
+    this.dispatchFn = dispatchFn;
+  }
+  async send(envelope) {
+    return await this.dispatchFn(envelope);
+  }
+}
+
+export class HttpHostTransport {
+  constructor(options) {
+    this.options = options || {};
+  }
+  async send(envelope) {
+    const opts = this.options || {};
+    const host = opts.host || '127.0.0.1';
+    const port = opts.port || HOST_DEFAULT_PORT;
+    const url = 'http://' + host + ':' + port + INBOUND_DISPATCH_PATH;
+    const res = Http.post(url, envelope);
+    if (res.failed()) {
+      throw new Error('host answered HTTP ' + res.status);
+    }
+    const parsed = res.json();
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('host returned non-JSON');
+    }
+    return parsed;
+  }
+}
+
+export function createHostClient(options) {
+  const opts = options || {};
+  const transport = opts.transport || new HttpHostTransport(opts);
+  const maxHops = Number(opts.maxHops) || MAX_HOPS;
+  const secret = opts.secret || '';
+  return {
+    maxHops,
+    async call(envelope) {
+      const env = envelope && typeof envelope === 'object' ? envelope : {};
+      const id = env.id === undefined || env.id === null ? '' : String(env.id);
+      if (Number(env.v) !== BRIDGE_VERSION) {
+        return envelopeError(id, 400, 'bad_version', 'unsupported bridge version: ' + String(env.v));
+      }
+      const method = String(env.method || 'GET').toUpperCase();
+      const path = String(env.path || '/');
+      const body = String(env.body === undefined || env.body === null ? '' : env.body);
+      const currentHop = Number(env.hop) || 0;
+      if (currentHop >= maxHops) {
+        return envelopeError(id, 429, 'loop_limit', 'max hop count exceeded');
+      }
+      const outgoing = Object.assign({}, env, {
+        v: BRIDGE_VERSION,
+        id,
+        method,
+        path,
+        body,
+        hop: currentHop + 1,
+      });
+      if (secret) {
+        const ts = String(Date.now());
+        outgoing.headers = Object.assign({}, outgoing.headers || {});
+        outgoing.headers[TIMESTAMP_HEADER] = ts;
+        outgoing.headers[SIGNATURE_HEADER] = sign(secret, ts, method, path, body);
+        outgoing.headers[VERSION_HEADER] = String(BRIDGE_VERSION);
+      }
+      try {
+        const reply = await transport.send(outgoing);
+        if (!reply || typeof reply !== 'object') {
+          return envelopeError(id, 503, 'host_unavailable', 'empty reply from host');
+        }
+        if (Number(reply.v) !== BRIDGE_VERSION) {
+          return envelopeError(id, 400, 'bad_version', 'unsupported host reply version: ' + String(reply.v));
+        }
+        return reply;
+      } catch (e) {
+        return envelopeError(id, 503, 'host_unavailable', String((e && e.message) || e));
+      }
     },
   };
 }
