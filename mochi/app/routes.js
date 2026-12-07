@@ -8,9 +8,21 @@
  * Nothing here knows about LaravelCpp; the two sides only share
  * contract/bridge-v1.json.
  */
-import { healthEnvelope } from '../../mochi_modules/bridge/bridge.js';
+import { healthEnvelope, createHostClient, BRIDGE_VERSION } from '../../mochi_modules/bridge/bridge.js';
 
 export function mount(app) {
+  // Register the lane->host demo route alongside the lane's own routes.
+  app.get('/host-whoami', async (req, res) => {
+    const client = createHostClient({ host: '127.0.0.1', port: 8000 });
+    const out = await client.call({
+      v: BRIDGE_VERSION,
+      id: 'lane-' + String(Date.now()),
+      method: 'POST',
+      path: '/mochi-inbound/whoami',
+      body: '',
+    });
+    res.status(Number(out.status) || 200).json(out);
+  });
   // A small, deterministic echo so the conformance suite can round-trip a body.
   app.post('/echo', (req, res) => {
     let body = req.body;
@@ -26,5 +38,4 @@ export function mount(app) {
     res.status(200).json({ service: 'mochilara', lane: true });
   });
 }
-
 export default mount;
